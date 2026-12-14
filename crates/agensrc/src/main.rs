@@ -1,7 +1,11 @@
-use agensrc_core::{find_repo_root, load_policy, EventKind, IntentStatus, Store};
+use agensrc_core::{
+    find_repo_root, install_hooks, load_policy, EventKind, IntentStatus, Store,
+};
 use agensrc_git::GitRepo;
 use agensrc_graph::{
-    ask_callers, ask_contracts, ask_entity, ask_owners, ask_search, blast_radius, GraphIndexer,
+    ask_callees, ask_callers, ask_contracts, ask_entity, ask_importers, ask_imports, ask_owners,
+    ask_references, ask_search, ask_what_changed, blast_radius, expand_paths_via_graph,
+    GraphIndexer,
 };
 use agensrc_land::{repair_advice, EvidenceService, LandService, MergeCheckService};
 use agensrc_lease::{LeaseService, WaitPolicy};
@@ -24,8 +28,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Attach agensrc to a git repository
+    /// Attach agensrc to a git repository (installs hooks + policy)
     Init,
+    /// Install / refresh git + harness hooks
+    Hooks {
+        #[command(subcommand)]
+        op: HooksOp,
+    },
     /// Refresh the code graph
     Map,
     /// Query the code graph
@@ -48,22 +57,18 @@ enum Commands {
         #[arg(long)]
         provider: Option<String>,
     },
-    /// Intent operations
     Intent {
         #[command(subcommand)]
         op: IntentOp,
     },
-    /// Session events / end
     Session {
         #[command(subcommand)]
         op: SessionOp,
     },
-    /// Lease claim / release / list
     Lease {
         #[command(subcommand)]
         op: LeaseOp,
     },
-    /// Multi-agent claim / serialize / commute / repair
     Claim {
         #[arg(long)]
         agent: String,
@@ -95,7 +100,6 @@ enum Commands {
         #[arg(long = "symbol-b")]
         symbol_b: Vec<String>,
     },
-    /// Run evidence command
     Evidence {
         #[arg(long)]
         intent: String,
@@ -111,13 +115,11 @@ enum Commands {
         #[arg(long)]
         theirs: Option<String>,
     },
-    /// Blast radius for current changes or paths
     #[command(name = "blast-radius")]
     BlastRadius {
         #[arg(long = "path")]
         paths: Vec<String>,
     },
-    /// Land intent as a git commit with trailers
     Land {
         #[arg(long)]
         intent: String,
@@ -130,20 +132,28 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
-    /// Repair advice from last-style merge-check
     Repair {
         #[arg(long)]
         ours: Option<String>,
         #[arg(long)]
         theirs: Option<String>,
     },
-    /// Agent-safe history
     History {
         #[command(subcommand)]
         op: HistoryOp,
     },
-    /// Show policy
+    /// Verify land trailers on a commit range
+    Verify {
+        #[arg(long, default_value = "HEAD")]
+        range: String,
+    },
     Policy,
+}
+
+#[derive(Subcommand)]
+enum HooksOp {
+    /// Install commit-msg, pre-push, Cursor + Claude harness hooks
+    Install,
 }
 
 #[derive(Subcommand)]
@@ -159,6 +169,18 @@ enum AskQuery {
     Callers {
         id_or_name: String,
     },
+    Callees {
+        id_or_name: String,
+    },
+    References {
+        id_or_name: String,
+    },
+    Imports {
+        id_or_name: String,
+    },
+    Importers {
+        id_or_name: String,
+    },
     Owners {
         path: String,
     },
@@ -166,7 +188,7 @@ enum AskQuery {
     #[command(name = "what-changed")]
     WhatChanged {
         #[arg(long)]
-        intent: String,
+        intent: Option<String>,
     },
 }
 
@@ -261,10 +283,24 @@ fn run() -> Result<()> {
                     "ok": true,
                     "repo": store.repo,
                     "agensrc": store.repo.join(".agensrc"),
+                    "hooks": "installed",
                 }),
-                &format!("initialized agensrc in {}", store.repo.display()),
+                &format!(
+                    "initialized agensrc in {} (hooks + policy on)",
+                    store.repo.display()
+                ),
             );
         }
+        Commands::Hooks { op } => match op {
+            HooksOp::Install => {
+                install_hooks(&repo)?;
+                print_out(
+                    json,
+                    &serde_json::json!({"ok": true}),
+                    "hooks installed (.agensrc/hooks, core.hooksPath, Cursor/Claude)",
+                );
+            }
+        },
         Commands::Map => {
             let store = Store::open(&repo)?;
             let stats = GraphIndexer::map_repo(&store)?;
@@ -272,8 +308,8 @@ fn run() -> Result<()> {
                 json,
                 &stats,
                 &format!(
-                    "mapped {} files, {} entities, {} edges",
-                    stats.files, stats.entities, stats.edges
+                    "mapped {} files ({} unchanged), {} entities, {} edges",
+                    stats.files, stats.skipped_unchanged, stats.entities, stats.edges
                 ),
             );
         }
@@ -292,6 +328,22 @@ fn run() -> Result<()> {
                     let r = ask_callers(&store, &id_or_name)?;
                     print_out(json, &r, &format!("{} callers", r.len()));
                 }
+                AskQuery::Callees { id_or_name } => {
+                    let r = ask_callees(&store, &id_or_name)?;
+                    print_out(json, &r, &format!("{} callees", r.len()));
+                }
+                AskQuery::References { id_or_name } => {
+                    let r = ask_references(&store, &id_or_name)?;
+                    print_out(json, &r, &format!("{} references", r.len()));
+                }
+                AskQuery::Imports { id_or_name } => {
+                    let r = ask_imports(&store, &id_or_name)?;
+                    print_out(json, &r, &format!("{} imports", r.len()));
+                }
+                AskQuery::Importers { id_or_name } => {
+                    let r = ask_importers(&store, &id_or_name)?;
+                    print_out(json, &r, &format!("{} importers", r.len()));
+                }
                 AskQuery::Owners { path } => {
                     let r = ask_owners(&store, &path)?;
                     print_out(json, &r, &format!("{:?}", r));
@@ -301,16 +353,19 @@ fn run() -> Result<()> {
                     print_out(json, &r, &format!("{} contract files/entities", r.len()));
                 }
                 AskQuery::WhatChanged { intent } => {
-                    let intent = IntentService::get(&store, &intent)?;
-                    let mut files = Vec::new();
-                    for sid in &intent.session_ids {
-                        if let Ok(s) = SessionService::get(&store, sid) {
-                            files.extend(s.files_touched);
+                    let git = GitRepo::open(&repo)?;
+                    let mut session_files = Vec::new();
+                    if let Some(intent_id) = intent {
+                        let intent = IntentService::get(&store, &intent_id)?;
+                        for sid in &intent.session_ids {
+                            if let Ok(s) = SessionService::get(&store, sid) {
+                                session_files.extend(s.files_touched);
+                            }
                         }
                     }
-                    files.sort();
-                    files.dedup();
-                    print_out(json, &files, &format!("{} paths", files.len()));
+                    let hunks = git.diff_hunks_head().unwrap_or_default();
+                    let r = ask_what_changed(&store, &session_files, &hunks)?;
+                    print_out(json, &r, &format!("{} entities changed", r.len()));
                 }
             }
         }
@@ -460,7 +515,16 @@ fn run() -> Result<()> {
             symbol_a,
             symbol_b,
         } => {
-            let r = LeaseService::commute_check(&path_a, &symbol_a, &path_b, &symbol_b);
+            let store = Store::open(&repo).ok();
+            let r = if let Some(store) = store.as_ref() {
+                let ea = expand_paths_via_graph(store, &path_a).unwrap_or_else(|_| path_a.clone());
+                let eb = expand_paths_via_graph(store, &path_b).unwrap_or_else(|_| path_b.clone());
+                LeaseService::commute_check_expanded(
+                    &path_a, &symbol_a, &path_b, &symbol_b, &ea, &eb,
+                )
+            } else {
+                LeaseService::commute_check(&path_a, &symbol_a, &path_b, &symbol_b)
+            };
             print_out(json, &r, if r.commute { "commute" } else { "conflict" });
         }
         Commands::Evidence {
@@ -555,6 +619,15 @@ fn run() -> Result<()> {
                 }
             }
         }
+        Commands::Verify { range } => {
+            let git = GitRepo::open(&repo)?;
+            let r = git.verify_agensrc_commits(&range)?;
+            if !r.ok {
+                print_out(json, &r, &format!("verify FAILED ({} commits)", r.checked));
+                std::process::exit(1);
+            }
+            print_out(json, &r, &format!("verify ok ({} commits)", r.checked));
+        }
         Commands::Policy => {
             let p = load_policy(&repo);
             print_out(json, &p, &format!("{:?}", p));
@@ -578,15 +651,10 @@ fn print_out<T: serde::Serialize>(json: bool, value: &T, human: &str) {
     if json {
         println!("{}", serde_json::to_string_pretty(value).unwrap());
     } else {
-        // also dump json-ish summary for agents when human is short
-        if human.contains('\n') {
-            println!("{human}");
-        } else {
-            println!("{human}");
-            if let Ok(s) = serde_json::to_string_pretty(value) {
-                if s.len() < 4000 {
-                    println!("{s}");
-                }
+        println!("{human}");
+        if let Ok(s) = serde_json::to_string_pretty(value) {
+            if s.len() < 4000 {
+                println!("{s}");
             }
         }
     }

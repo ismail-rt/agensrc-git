@@ -80,7 +80,10 @@ impl LeaseService {
         let id = content_id(
             format!(
                 "{}:{}:{:?}:{}",
-                lease.agent_id, lease.intent_id, lease.paths, now.timestamp_nanos_opt().unwrap_or(0)
+                lease.agent_id,
+                lease.intent_id,
+                lease.paths,
+                now.timestamp_nanos_opt().unwrap_or(0)
             )
             .as_bytes(),
         );
@@ -143,6 +146,28 @@ impl LeaseService {
         }
     }
 
+    /// Commute check expanded through graph reachability.
+    pub fn commute_check_expanded(
+        paths_a: &[String],
+        symbols_a: &[String],
+        paths_b: &[String],
+        symbols_b: &[String],
+        expanded_a: &[String],
+        expanded_b: &[String],
+    ) -> CommuteResult {
+        let mut pa = paths_a.to_vec();
+        pa.extend(expanded_a.iter().cloned());
+        let mut pb = paths_b.to_vec();
+        pb.extend(expanded_b.iter().cloned());
+        Self::commute_check(&pa, symbols_a, &pb, symbols_b)
+    }
+
+    pub fn path_covered_by_leases(path: &str, leases: &[&Lease]) -> bool {
+        leases.iter().any(|l| {
+            l.paths.iter().any(|lp| path_overlaps(lp, path) || path_overlaps(path, lp))
+        })
+    }
+
     pub fn list(store: &Store) -> Result<Vec<Lease>> {
         store.active_leases()
     }
@@ -154,11 +179,14 @@ pub enum WaitPolicy {
     Serialize,
 }
 
-fn path_overlaps(a: &str, b: &str) -> bool {
+pub fn path_overlaps(a: &str, b: &str) -> bool {
+    let a = a.trim_end_matches('/');
+    let b = b.trim_end_matches('/');
     a == b
         || a.starts_with(&(b.to_string() + "/"))
         || b.starts_with(&(a.to_string() + "/"))
         || globish_match(a, b)
+        || globish_match(b, a)
 }
 
 fn globish_match(pattern: &str, path: &str) -> bool {
@@ -170,6 +198,10 @@ fn globish_match(pattern: &str, path: &str) -> bool {
             return !rest.contains('/');
         }
     }
+    if pattern.ends_with('*') {
+        let prefix = pattern.trim_end_matches('*');
+        return path.starts_with(prefix);
+    }
     false
 }
 
@@ -177,7 +209,7 @@ fn overlap(a: &[String], b: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for x in a {
         for y in b {
-            if (path_overlaps(x, y) || x == y) && !out.contains(x) {
+            if path_overlaps(x, y) && !out.contains(x) {
                 out.push(x.clone());
             }
         }
@@ -193,7 +225,7 @@ fn find_conflict(
 ) -> Result<Option<LeaseConflict>> {
     for other in store.active_leases()? {
         if other.agent_id == agent_id {
-            continue; // same agent may refresh
+            continue;
         }
         let overlapping_paths = overlap(paths, &other.paths);
         let overlapping_symbols = overlap(symbols, &other.symbols);
@@ -217,13 +249,14 @@ mod tests {
 
     #[test]
     fn commute_disjoint() {
-        let r = LeaseService::commute_check(
-            &["a.rs".into()],
-            &[],
-            &["b.rs".into()],
-            &[],
-        );
+        let r = LeaseService::commute_check(&["a.rs".into()], &[], &["b.rs".into()], &[]);
         assert!(r.commute);
+    }
+
+    #[test]
+    fn glob_bidirectional() {
+        assert!(path_overlaps("src/**", "src/lib.rs"));
+        assert!(path_overlaps("src/lib.rs", "src/**"));
     }
 
     #[test]
@@ -234,12 +267,53 @@ mod tests {
             .current_dir(dir.path())
             .status()
             .unwrap();
+        std::process::Command::new("git")
+            .args(["config", "core.hooksPath", "/dev/null"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
         let store = Store::init(dir.path()).unwrap();
         LeaseService::claim(
             &store,
             "agent-a",
             "i1",
             vec!["src/lib.rs".into()],
+            vec![],
+            3600,
+            WaitPolicy::Fail,
+        )
+        .unwrap();
+        let err = LeaseService::claim(
+            &store,
+            "agent-b",
+            "i2",
+            vec!["src/lib.rs".into()],
+            vec![],
+            3600,
+            WaitPolicy::Fail,
+        );
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn glob_lease_conflict() {
+        let dir = tempdir().unwrap();
+        std::process::Command::new("git")
+            .args(["init"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        std::process::Command::new("git")
+            .args(["config", "core.hooksPath", "/dev/null"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        LeaseService::claim(
+            &store,
+            "agent-a",
+            "i1",
+            vec!["src/**".into()],
             vec![],
             3600,
             WaitPolicy::Fail,

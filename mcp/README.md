@@ -1,28 +1,10 @@
-# agensrc MCP server
+# Agensrc MCP server
 
-Wraps the `agensrc` CLI for MCP-compatible agents.
-
-## Setup
+Wraps the `agensrc` CLI. The begin → claim → merge-check → land loop is **mandatory** when policy requires land (`force` is rejected).
 
 ```bash
-cargo build --release -p agensrc
-cd mcp && npm install
+export AGENSRC_BIN=/path/to/agensrc
+node src/index.js
 ```
 
-Example MCP config:
-
-```json
-{
-  "mcpServers": {
-    "agensrc": {
-      "command": "node",
-      "args": ["/absolute/path/to/agensrc/mcp/src/index.js"],
-      "env": {
-        "AGENSRC_BIN": "/absolute/path/to/agensrc/target/release/agensrc"
-      }
-    }
-  }
-}
-```
-
-Agents should prefer `agensrc_begin` → `agensrc_claim` → edit → `agensrc_land` over bare git commits.
+Pass `repo` on tools when the agent cwd differs from the git root.

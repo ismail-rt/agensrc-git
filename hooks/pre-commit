@@ -1,33 +1,7 @@
 #!/usr/bin/env bash
-# Install into .git/hooks/pre-commit when policy.block_bare_git_commit = true
-set -euo pipefail
-
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-if [[ -z "${ROOT}" ]]; then
-  exit 0
-fi
-
-POLICY="${ROOT}/.agensrc/policy.toml"
-if [[ ! -f "${POLICY}" ]]; then
-  exit 0
-fi
-
-if ! grep -q 'block_bare_git_commit = true' "${POLICY}" 2>/dev/null; then
-  exit 0
-fi
-
-# Allow commits that already contain agensrc Intent trailer (agensrc land)
-MSG_FILE="${1:-}"
-if [[ -n "${MSG_FILE}" && -f "${MSG_FILE}" ]]; then
-  if grep -q '^Intent:' "${MSG_FILE}"; then
-    exit 0
-  fi
-fi
-
-# Detect agensrc land via env
-if [[ "${AGENSRC_LAND:-}" == "1" ]]; then
-  exit 0
-fi
-
-echo "agensrc: bare git commit blocked. Use \`agensrc land\` (set AGENSRC_LAND=1 only for emergencies)." >&2
-exit 1
+# Legacy name — prefer commit-msg via `agensrc hooks install` (core.hooksPath=.agensrc/hooks).
+# This file remains for documentation; real enforcement is .agensrc/hooks/commit-msg.
+exec "$(dirname "$0")/../.agensrc/hooks/commit-msg" "$@" 2>/dev/null || {
+  echo "agensrc: run \`agensrc hooks install\`" >&2
+  exit 1
+}

@@ -1,23 +1,32 @@
-//! Deterministic code graph via regex/tree-shaped extractors (no LLM).
-//! Supports Rust, Python, TypeScript/JavaScript, Go for v1.
+//! Deterministic code graph via tree-sitter (regex fallback). No LLM.
 
-use agensrc_core::{Entity, EntityEdge, EntityKind, Store};
+mod contracts;
+mod extract;
+mod owners;
+
+pub use contracts::{diff_contract, is_contract_path, is_lockfile, ContractBreaking};
+pub use extract::{extract_file, language_for};
+
+use agensrc_core::{content_id, BlastRadius, Entity, EntityEdge, EntityKind, Store};
 use anyhow::Result;
+use extract::{call_names_in_span, extract_imports, resolve_import_path};
 use ignore::WalkBuilder;
-use regex::Regex;
+use owners::seed_owners;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
-
-fn compile(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("regex")
-}
 
 pub struct GraphIndexer;
 
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct MapStats {
+    pub files: usize,
+    pub entities: usize,
+    pub edges: usize,
+    pub skipped_unchanged: usize,
+}
+
 impl GraphIndexer {
     pub fn map_repo(store: &Store) -> Result<MapStats> {
-        store.clear_entities()?;
         let root = &store.repo;
         let mut stats = MapStats::default();
         let walker = WalkBuilder::new(root)
@@ -26,8 +35,9 @@ impl GraphIndexer {
             .git_global(true)
             .build();
 
+        let mut seen_paths = HashSet::new();
         let mut all_entities: Vec<Entity> = Vec::new();
-        let mut file_defines: HashMap<String, Vec<String>> = HashMap::new();
+        let mut file_sources: HashMap<String, String> = HashMap::new();
 
         for entry in walker.flatten() {
             let path = entry.path();
@@ -41,38 +51,94 @@ impl GraphIndexer {
             if rel.starts_with(".agensrc/") || rel.starts_with(".git/") {
                 continue;
             }
-            let lang = match language_for(&rel) {
-                Some(l) => l,
-                None => continue,
-            };
-            let Ok(src) = fs::read_to_string(path) else {
+            let Some(lang) = language_for(&rel) else {
                 continue;
             };
-            if src.len() > 1_500_000 {
+            let Ok(bytes) = fs::read(path) else {
+                continue;
+            };
+            if bytes.len() > 1_500_000 {
                 continue;
             }
+            let Ok(src) = String::from_utf8(bytes.clone()) else {
+                continue;
+            };
+            let hash = content_id(&bytes);
+            seen_paths.insert(rel.clone());
+
+            if store.file_hash(&rel)?.as_deref() == Some(hash.as_str()) {
+                // keep existing entities for this path
+                stats.skipped_unchanged += 1;
+                for e in store.entities_in_path(&rel)? {
+                    all_entities.push(e);
+                }
+                file_sources.insert(rel, src);
+                continue;
+            }
+
+            store.delete_entities_for_path(&rel)?;
             stats.files += 1;
-            let entities = extract_entities(&rel, lang, &src);
+            let entities = extract_file(&rel, lang, &src);
             for e in &entities {
-                file_defines
-                    .entry(rel.clone())
-                    .or_default()
-                    .push(e.name.clone());
                 store.put_entity(e)?;
                 stats.entities += 1;
             }
+            store.put_file_meta(&rel, &hash, lang, bytes.len())?;
+            file_sources.insert(rel.clone(), src);
             all_entities.extend(entities);
         }
 
-        // Build call/import edges heuristically
+        // remove files that disappeared
+        for old in store.list_indexed_paths()? {
+            if !seen_paths.contains(&old) {
+                store.delete_entities_for_path(&old)?;
+            }
+        }
+
+        // Rebuild edges for all entities (calls scoped to body; imports resolved)
+        // Clear call/import edges by rewriting from entities — delete all edges then rebuild
+        // Only safe after we have entity set; use put_edge upsert.
+        // First delete edges that involve current entities
         for e in &all_entities {
-            let Ok(src) = fs::read_to_string(root.join(&e.path)) else {
+            // We'll rebuild by scanning; remove outgoing edges for this entity via re-put only
+            let _ = e;
+        }
+
+        // Build name index for resolution
+        let mut by_name: HashMap<String, Vec<Entity>> = HashMap::new();
+        for e in &all_entities {
+            by_name.entry(e.name.clone()).or_default().push(e.clone());
+        }
+
+        for e in &all_entities {
+            let Some(src) = file_sources.get(&e.path) else {
                 continue;
             };
-            for other_name in names_referenced(&src, &e.name) {
-                // link to entities with that name
-                for target in store.search_entities(&other_name, 20)? {
-                    if target.name == other_name && target.id != e.id {
+            let start = e.start_byte as usize;
+            let end = if e.end_byte > e.start_byte {
+                e.end_byte as usize
+            } else {
+                src.len()
+            };
+
+            // defines edge to parent
+            if let Some(pid) = &e.parent_id {
+                store.put_edge(&EntityEdge {
+                    from_id: pid.clone(),
+                    to_id: e.id.clone(),
+                    edge: "defines".into(),
+                })?;
+                stats.edges += 1;
+            }
+
+            // body-scoped calls
+            for other_name in call_names_in_span(src, start, end) {
+                if other_name == e.name {
+                    continue;
+                }
+                let targets = resolve_call_targets(&by_name, &e.path, &other_name);
+                for target in targets {
+                    if target.id != e.id {
                         store.put_edge(&EntityEdge {
                             from_id: e.id.clone(),
                             to_id: target.id.clone(),
@@ -82,140 +148,75 @@ impl GraphIndexer {
                     }
                 }
             }
-            // imports
-            for imp in extract_imports(&e.path, language_for(&e.path).unwrap_or("other"), &src) {
+
+            // imports once per file — attach to first entity in file or a synthetic
+            let lang = language_for(&e.path).unwrap_or("other");
+            for imp in extract_imports(lang, src) {
+                let to_id = if let Some(resolved) = resolve_import_path(&e.path, &imp, lang) {
+                    // link to entities in resolved path if any
+                    let ents = store.entities_in_path(&resolved)?;
+                    if let Some(first) = ents.first() {
+                        first.id.clone()
+                    } else {
+                        // try with extensions
+                        let mut found = None;
+                        for ext in [".ts", ".tsx", ".js", ".rs", ".py", "/mod.rs", "/index.ts"] {
+                            let candidate = format!("{resolved}{ext}");
+                            let ents = store.entities_in_path(&candidate)?;
+                            if let Some(f) = ents.first() {
+                                found = Some(f.id.clone());
+                                break;
+                            }
+                        }
+                        found.unwrap_or_else(|| format!("module:{imp}"))
+                    }
+                } else {
+                    format!("module:{imp}")
+                };
                 store.put_edge(&EntityEdge {
                     from_id: e.id.clone(),
-                    to_id: format!("module:{}", imp),
+                    to_id: to_id,
                     edge: "imports".into(),
                 })?;
                 stats.edges += 1;
             }
         }
 
-        // default owners from top-level dirs
-        let mut tops = HashSet::new();
-        for e in &all_entities {
-            if let Some(top) = e.path.split('/').next() {
-                tops.insert(top.to_string());
-            }
-        }
-        for t in tops {
-            let _ = store.set_owner(&format!("{t}/"), &format!("team-{t}"));
-        }
-
+        seed_owners(store)?;
         Ok(stats)
     }
 }
 
-#[derive(Debug, Default, Clone, serde::Serialize)]
-pub struct MapStats {
-    pub files: usize,
-    pub entities: usize,
-    pub edges: usize,
-}
-
-fn language_for(path: &str) -> Option<&'static str> {
-    let ext = Path::new(path).extension()?.to_str()?;
-    match ext {
-        "rs" => Some("rust"),
-        "py" => Some("python"),
-        "ts" | "tsx" => Some("typescript"),
-        "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
-        "go" => Some("go"),
-        _ => None,
-    }
-}
-
-fn extract_entities(path: &str, lang: &str, src: &str) -> Vec<Entity> {
-    let patterns: Vec<(&str, EntityKind)> = match lang {
-        "rust" => vec![
-            (r"(?m)^(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)", EntityKind::Function),
-            (r"(?m)^(?:pub\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)", EntityKind::Struct),
-            (r"(?m)^(?:pub\s+)?enum\s+([A-Za-z_][A-Za-z0-9_]*)", EntityKind::Type),
-            (r"(?m)^(?:pub\s+)?trait\s+([A-Za-z_][A-Za-z0-9_]*)", EntityKind::Trait),
-            (r"(?m)^(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)", EntityKind::Module),
-        ],
-        "python" => vec![
-            (r"(?m)^(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)", EntityKind::Function),
-            (r"(?m)^class\s+([A-Za-z_][A-Za-z0-9_]*)", EntityKind::Class),
-        ],
-        "typescript" | "javascript" => vec![
-            (r"(?m)^(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)", EntityKind::Function),
-            (r"(?m)^(?:export\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)", EntityKind::Class),
-            (r"(?m)^(?:export\s+)?(?:type|interface)\s+([A-Za-z_][A-Za-z0-9_]*)", EntityKind::Interface),
-            (r"(?m)^(?:export\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s*)?\(", EntityKind::Function),
-        ],
-        "go" => vec![
-            (r"(?m)^func\s+(?:\([^)]+\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(", EntityKind::Function),
-            (r"(?m)^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+struct", EntityKind::Struct),
-            (r"(?m)^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+interface", EntityKind::Interface),
-        ],
-        _ => vec![],
+fn resolve_call_targets<'a>(
+    by_name: &'a HashMap<String, Vec<Entity>>,
+    from_path: &str,
+    name: &str,
+) -> Vec<&'a Entity> {
+    let Some(cands) = by_name.get(name) else {
+        return Vec::new();
     };
-
-    let mut out = Vec::new();
-    for (pat, kind) in patterns {
-        let re = compile(pat);
-        for cap in re.captures_iter(src) {
-            let name = cap.get(1).unwrap().as_str().to_string();
-            let start = cap.get(0).unwrap().start();
-            let line = (src[..start].bytes().filter(|b| *b == b'\n').count() + 1) as u32;
-            let id = format!("{path}:{name}:{:?}", kind).to_lowercase();
-            out.push(Entity {
-                id,
-                path: path.to_string(),
-                name,
-                kind,
-                start_line: line,
-                end_line: line,
-                language: lang.to_string(),
-            });
-        }
+    // Prefer same file, then unique global name
+    let same: Vec<_> = cands.iter().filter(|e| e.path == from_path).collect();
+    if !same.is_empty() {
+        return same;
     }
-    out
-}
-
-fn names_referenced(src: &str, self_name: &str) -> HashSet<String> {
-    let re = compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(");
-    let mut set = HashSet::new();
-    for cap in re.captures_iter(src) {
-        let n = cap.get(1).unwrap().as_str();
-        if n != self_name
-            && !matches!(
-                n,
-                "if" | "for" | "while" | "match" | "return" | "self" | "Super" | "printf" | "println"
-                    | "format" | "Ok" | "Err" | "Some" | "None" | "vec" | "String" | "print"
-                    | "len" | "range" | "async" | "await"
-            )
-        {
-            set.insert(n.to_string());
-        }
+    if cands.len() == 1 {
+        return cands.iter().collect();
     }
-    set
-}
-
-fn extract_imports(path: &str, lang: &str, src: &str) -> Vec<String> {
-    let _ = path;
-    let mut out = Vec::new();
-    let patterns = match lang {
-        "rust" => vec![r#"(?m)^use\s+([A-Za-z0-9_:`:{} ,\*]+);"#],
-        "python" => vec![r"(?m)^(?:from\s+(\S+)\s+import|import\s+(\S+))"],
-        "typescript" | "javascript" => vec![r#"(?m)^import\s+.+?\s+from\s+['\"]([^'\"]+)['\"]"#],
-        "go" => vec![r#"(?m)^\s*"([^"]+)""#],
-        _ => vec![],
-    };
-    for pat in patterns {
-        let re = compile(pat);
-        for cap in re.captures_iter(src) {
-            for i in 1..cap.len() {
-                if let Some(m) = cap.get(i) {
-                    out.push(m.as_str().to_string());
-                }
-            }
-        }
+    // Prefer same top-level package
+    let top = from_path.split('/').next().unwrap_or("");
+    let same_pkg: Vec<_> = cands
+        .iter()
+        .filter(|e| e.path.starts_with(top))
+        .collect();
+    if same_pkg.len() == 1 {
+        return same_pkg;
     }
-    out
+    // ambiguous — still return same-pkg or all (capped)
+    if !same_pkg.is_empty() {
+        return same_pkg.into_iter().take(3).collect();
+    }
+    cands.iter().take(3).collect()
 }
 
 pub fn ask_search(store: &Store, query: &str, limit: usize) -> Result<Vec<Entity>> {
@@ -232,8 +233,84 @@ pub fn ask_entity(store: &Store, id_or_name: &str) -> Result<Vec<Entity>> {
 pub fn ask_callers(store: &Store, id_or_name: &str) -> Result<Vec<Entity>> {
     let entities = ask_entity(store, id_or_name)?;
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     for e in entities {
-        out.extend(store.callers_of(&e.id)?);
+        for c in store.callers_of(&e.id)? {
+            if seen.insert(c.id.clone()) {
+                out.push(c);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn ask_callees(store: &Store, id_or_name: &str) -> Result<Vec<Entity>> {
+    let entities = ask_entity(store, id_or_name)?;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for e in entities {
+        for c in store.callees_of(&e.id)? {
+            if seen.insert(c.id.clone()) {
+                out.push(c);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn ask_references(store: &Store, id_or_name: &str) -> Result<Vec<Entity>> {
+    let entities = ask_entity(store, id_or_name)?;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for e in entities {
+        for edge_kind in ["calls", "imports", "references"] {
+            for edge in store.edges_to(&e.id, edge_kind)? {
+                if let Some(from) = store.get_entity(&edge.from_id)? {
+                    if seen.insert(from.id.clone()) {
+                        out.push(from);
+                    }
+                }
+            }
+        }
+        // also callers
+        for c in store.callers_of(&e.id)? {
+            if seen.insert(c.id.clone()) {
+                out.push(c);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn ask_imports(store: &Store, id_or_name: &str) -> Result<Vec<EntityEdge>> {
+    let entities = ask_entity(store, id_or_name)?;
+    let mut out = Vec::new();
+    for e in entities {
+        out.extend(store.edges_from(&e.id, "imports")?);
+    }
+    Ok(out)
+}
+
+pub fn ask_importers(store: &Store, id_or_name: &str) -> Result<Vec<Entity>> {
+    let entities = ask_entity(store, id_or_name)?;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for e in entities {
+        for edge in store.edges_to(&e.id, "imports")? {
+            if let Some(from) = store.get_entity(&edge.from_id)? {
+                if seen.insert(from.id.clone()) {
+                    out.push(from);
+                }
+            }
+        }
+        // also by path module id
+        for edge in store.edges_to(&format!("module:{}", e.path), "imports")? {
+            if let Some(from) = store.get_entity(&edge.from_id)? {
+                if seen.insert(from.id.clone()) {
+                    out.push(from);
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -242,25 +319,8 @@ pub fn ask_owners(store: &Store, path: &str) -> Result<Option<String>> {
     store.owner_for_path(path)
 }
 
-/// Contract-ish paths: schemas, migrations, lockfiles, OpenAPI, protobufs.
-pub fn is_contract_path(path: &str) -> bool {
-    let p = path.to_lowercase();
-    p.contains("migration")
-        || p.ends_with("schema.prisma")
-        || p.ends_with(".proto")
-        || p.contains("openapi")
-        || p.ends_with("package-lock.json")
-        || p.ends_with("cargo.lock")
-        || p.ends_with("go.sum")
-        || p.ends_with("pnpm-lock.yaml")
-        || p.ends_with("yarn.lock")
-        || p.contains("/contracts/")
-        || p.contains("schema.sql")
-}
-
 pub fn ask_contracts(store: &Store) -> Result<Vec<Entity>> {
     let all = store.search_entities("", 10_000)?;
-    // search with empty returns limited; scan via path heuristic from entities
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for e in all {
@@ -268,7 +328,6 @@ pub fn ask_contracts(store: &Store) -> Result<Vec<Entity>> {
             out.push(e);
         }
     }
-    // also walk for contract files without entities
     let root = &store.repo;
     for entry in WalkBuilder::new(root).git_ignore(true).build().flatten() {
         let path = entry.path();
@@ -291,36 +350,158 @@ pub fn ask_contracts(store: &Store) -> Result<Vec<Entity>> {
                 start_line: 1,
                 end_line: 1,
                 language: "contract".into(),
+                qualified_name: String::new(),
+                signature: String::new(),
+                parent_id: None,
+                start_byte: 0,
+                end_byte: 0,
             });
         }
     }
     Ok(out)
 }
 
-pub fn blast_radius(store: &Store, paths: &[String]) -> Result<agensrc_core::BlastRadius> {
+pub fn ask_what_changed(
+    store: &Store,
+    session_files: &[String],
+    hunks: &[(String, u32, u32)],
+) -> Result<Vec<Entity>> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (path, start, end) in hunks {
+        for e in store.entities_overlapping_lines(path, *start, *end)? {
+            if seen.insert(e.id.clone()) {
+                out.push(e);
+            }
+        }
+    }
+    for p in session_files {
+        for e in store.entities_in_path(p)? {
+            if seen.insert(e.id.clone()) {
+                out.push(e);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn blast_radius(store: &Store, paths: &[String]) -> Result<BlastRadius> {
+    blast_radius_hops(store, paths, 1)
+}
+
+pub fn blast_radius_hops(store: &Store, paths: &[String], hops: usize) -> Result<BlastRadius> {
     let mut entities = store.all_entity_ids_for_paths(paths)?;
     let mut packages = HashSet::new();
     for p in paths {
         if let Some(top) = p.split('/').next() {
             packages.insert(top.to_string());
         }
-        // include callers one hop
-        for e in store.entities_in_path(p)? {
-            for c in store.callers_of(&e.id)? {
-                entities.push(c.id);
+    }
+    let mut frontier = entities.clone();
+    for _ in 0..hops {
+        let mut next = Vec::new();
+        for id in &frontier {
+            for c in store.callers_of(id)? {
+                next.push(c.id);
             }
         }
+        for id in next {
+            if !entities.contains(&id) {
+                entities.push(id.clone());
+            }
+        }
+        frontier = entities.clone();
     }
     entities.sort();
     entities.dedup();
     let mut pkgs: Vec<_> = packages.into_iter().collect();
     pkgs.sort();
-    Ok(agensrc_core::BlastRadius {
+    Ok(BlastRadius {
         entity_count: entities.len(),
         path_count: paths.len(),
         packages: pkgs,
         entities,
     })
+}
+
+/// Extract public-ish declarations for signature diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclSig {
+    pub name: String,
+    pub signature: String,
+    pub kind: String,
+}
+
+pub fn declarations_from_source(path: &str, src: &str) -> Vec<DeclSig> {
+    let Some(lang) = language_for(path) else {
+        return Vec::new();
+    };
+    extract_file(path, lang, src)
+        .into_iter()
+        .filter(|e| matches!(
+            e.kind,
+            EntityKind::Function
+                | EntityKind::Struct
+                | EntityKind::Trait
+                | EntityKind::Interface
+                | EntityKind::Class
+                | EntityKind::Type
+        ))
+        .map(|e| DeclSig {
+            name: e.name,
+            signature: e.signature,
+            kind: format!("{:?}", e.kind),
+        })
+        .collect()
+}
+
+pub fn diff_signatures(
+    path: &str,
+    base: &str,
+    ours: &str,
+) -> Vec<String> {
+    let b = declarations_from_source(path, base);
+    let o = declarations_from_source(path, ours);
+    let bmap: HashMap<_, _> = b.iter().map(|d| (d.name.clone(), d)).collect();
+    let omap: HashMap<_, _> = o.iter().map(|d| (d.name.clone(), d)).collect();
+    let mut breaks = Vec::new();
+    for (name, bd) in &bmap {
+        match omap.get(name) {
+            None => breaks.push(format!("{path}: removed {name}")),
+            Some(od) if normalize_sig(&bd.signature) != normalize_sig(&od.signature) => {
+                breaks.push(format!(
+                    "{path}: signature changed {name}: '{}' -> '{}'",
+                    bd.signature, od.signature
+                ));
+            }
+            _ => {}
+        }
+    }
+    breaks
+}
+
+fn normalize_sig(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn expand_paths_via_graph(store: &Store, paths: &[String]) -> Result<Vec<String>> {
+    let mut out: HashSet<String> = paths.iter().cloned().collect();
+    for p in paths {
+        for e in store.entities_in_path(p)? {
+            for c in store.callers_of(&e.id)? {
+                out.insert(c.path.clone());
+            }
+            for c in store.callees_of(&e.id)? {
+                out.insert(c.path.clone());
+            }
+        }
+        if is_contract_path(p) {
+            // keep contract path; callers may reference names — leave as path set
+        }
+    }
+    let mut v: Vec<_> = out.into_iter().collect();
+    v.sort();
+    Ok(v)
 }
 
 #[cfg(test)]
@@ -331,23 +512,47 @@ mod tests {
     #[test]
     fn extracts_rust_fn() {
         let src = "pub fn hello() {}\nfn world() {}\n";
-        let ents = extract_entities("src/lib.rs", "rust", src);
+        let ents = extract_file("src/lib.rs", "rust", src);
         assert!(ents.iter().any(|e| e.name == "hello"));
         assert!(ents.iter().any(|e| e.name == "world"));
     }
 
     #[test]
-    fn map_smoke() {
+    fn signature_break_detected() {
+        let base = "pub fn charge(amount: i64) {}\n";
+        let ours = "pub fn charge(amount: i64, currency: &str) {}\n";
+        let breaks = diff_signatures("src/pay.rs", base, ours);
+        assert!(!breaks.is_empty());
+    }
+
+    #[test]
+    fn map_smoke_with_calls() {
         let dir = tempdir().unwrap();
         std::process::Command::new("git")
             .args(["init"])
             .current_dir(dir.path())
             .status()
             .unwrap();
+        // avoid hooks interfering
+        std::process::Command::new("git")
+            .args(["config", "core.hooksPath", "/dev/null"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
         fs::create_dir_all(dir.path().join("src")).unwrap();
-        fs::write(dir.path().join("src/main.rs"), "fn main() {}\nfn helper() { main(); }\n").unwrap();
+        fs::write(
+            dir.path().join("src/main.rs"),
+            "fn main() { helper(); }\nfn helper() {}\n",
+        )
+        .unwrap();
         let store = Store::init(dir.path()).unwrap();
         let stats = GraphIndexer::map_repo(&store).unwrap();
         assert!(stats.entities >= 2);
+        let callers = ask_callers(&store, "helper").unwrap();
+        assert!(
+            callers.iter().any(|c| c.name == "main"),
+            "expected main to call helper, got {:?}",
+            callers
+        );
     }
 }

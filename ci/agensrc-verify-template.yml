@@ -1,0 +1,19 @@
+# Copy into consuming repos as .github/workflows/agensrc-verify.yml
+# Requires agensrc on PATH or build from source.
+name: agensrc verify
+
+on:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install agensrc
+        run: cargo install --git https://github.com/YOUR_ORG/agensrc --locked
+        # or: cargo install --path crates/agensrc
+      - name: Verify land trailers on PR commits
+        run: agensrc verify --range "${{ github.event.pull_request.base.sha }}..HEAD"

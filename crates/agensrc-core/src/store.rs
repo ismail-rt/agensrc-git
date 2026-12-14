@@ -1,3 +1,4 @@
+use crate::hooks::{default_policy_toml, install_hooks};
 use crate::types::*;
 use crate::{agensrc_dir, index_path, SESSIONS_DIR};
 use anyhow::{Context, Result};
@@ -27,10 +28,12 @@ impl Store {
             return Err(StoreError::NotInitialized);
         }
         let conn = Connection::open(&db).map_err(|e| StoreError::Other(e.into()))?;
-        Ok(Self {
+        let store = Self {
             repo: repo.to_path_buf(),
             conn,
-        })
+        };
+        store.migrate().map_err(StoreError::Other)?;
+        Ok(store)
     }
 
     pub fn init(repo: &Path) -> Result<Self> {
@@ -45,20 +48,14 @@ impl Store {
         store.migrate()?;
         let policy = dir.join(crate::POLICY_FILE);
         if !policy.exists() {
-            fs::write(
-                &policy,
-                r#"# Agensrc policy — see docs/protocol.md
-require_agensrc_land = false
-block_bare_git_commit = false
-lease_ttl_secs = 3600
-# evidence_commands = ["cargo test -q"]
-"#,
-            )?;
+            fs::write(&policy, default_policy_toml())?;
         }
+        // Install hooks by default
+        let _ = install_hooks(repo);
         Ok(store)
     }
 
-    fn migrate(&self) -> Result<()> {
+    pub fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS meta (
@@ -106,13 +103,32 @@ lease_ttl_secs = 3600
                 path_prefix TEXT PRIMARY KEY,
                 owner TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS files (
+                path TEXT PRIMARY KEY,
+                content_hash TEXT NOT NULL,
+                language TEXT NOT NULL,
+                byte_len INTEGER NOT NULL,
+                indexed_at TEXT NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS idx_entities_path ON entities(path);
             CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name);
             CREATE INDEX IF NOT EXISTS idx_leases_agent ON leases(agent_id);
+            CREATE INDEX IF NOT EXISTS idx_edges_to ON edges(to_id, edge);
+            CREATE INDEX IF NOT EXISTS idx_edges_from ON edges(from_id, edge);
             "#,
         )?;
+
+        // FTS5 for ranked search (ignore if already exists / unsupported)
+        let _ = self.conn.execute_batch(
+            r#"
+            CREATE VIRTUAL TABLE IF NOT EXISTS entities_fts USING fts5(
+                name, qualified_name, signature, path, content='entities', content_rowid='rowid'
+            );
+            "#,
+        );
+
         self.conn.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '1')",
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '2')",
             [],
         )?;
         Ok(())
@@ -165,7 +181,62 @@ lease_ttl_secs = 3600
     pub fn clear_entities(&self) -> Result<()> {
         self.conn.execute("DELETE FROM entities", [])?;
         self.conn.execute("DELETE FROM edges", [])?;
+        self.conn.execute("DELETE FROM files", [])?;
+        let _ = self.conn.execute("DELETE FROM entities_fts", []);
         Ok(())
+    }
+
+    pub fn delete_entities_for_path(&self, path: &str) -> Result<()> {
+        // collect ids first
+        let ents = self.entities_in_path(path)?;
+        for e in &ents {
+            self.conn
+                .execute("DELETE FROM edges WHERE from_id = ?1 OR to_id = ?1", params![e.id])?;
+            self.conn
+                .execute("DELETE FROM entities WHERE id = ?1", params![e.id])?;
+        }
+        self.conn
+            .execute("DELETE FROM files WHERE path = ?1", params![path])?;
+        Ok(())
+    }
+
+    pub fn file_hash(&self, path: &str) -> Result<Option<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT content_hash FROM files WHERE path = ?1")?;
+        let row: Option<String> = stmt.query_row(params![path], |r| r.get(0)).optional()?;
+        Ok(row)
+    }
+
+    pub fn put_file_meta(
+        &self,
+        path: &str,
+        content_hash: &str,
+        language: &str,
+        byte_len: usize,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO files(path, content_hash, language, byte_len, indexed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                path,
+                content_hash,
+                language,
+                byte_len as i64,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_indexed_paths(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT path FROM files")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     pub fn put_entity(&self, entity: &Entity) -> Result<()> {
@@ -196,15 +267,78 @@ lease_ttl_secs = 3600
     }
 
     pub fn search_entities(&self, query: &str, limit: usize) -> Result<Vec<Entity>> {
-        let q = format!("%{}%", query);
-        let mut stmt = self.conn.prepare(
-            "SELECT json FROM entities WHERE name LIKE ?1 OR path LIKE ?1 OR id LIKE ?1 LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![q, limit as i64], |r| r.get::<_, String>(0))?;
+        // Prefer exact name matches, then prefix, then substring
         let mut out = Vec::new();
-        for row in rows {
-            out.push(serde_json::from_str(&row?)?);
+        let mut seen = std::collections::HashSet::new();
+
+        let mut exact = self
+            .conn
+            .prepare("SELECT json FROM entities WHERE name = ?1 LIMIT ?2")?;
+        for row in exact.query_map(params![query, limit as i64], |r| r.get::<_, String>(0))? {
+            let e: Entity = serde_json::from_str(&row?)?;
+            if seen.insert(e.id.clone()) {
+                out.push(e);
+            }
         }
+        // qualified_name lives in json
+        if out.len() < limit {
+            let qn = format!("%\"qualified_name\":\"{}%", query);
+            let mut qstmt = self.conn.prepare(
+                "SELECT json FROM entities WHERE json LIKE ?1 LIMIT ?2",
+            )?;
+            for row in qstmt.query_map(params![qn, (limit - out.len()) as i64], |r| {
+                r.get::<_, String>(0)
+            })? {
+                let e: Entity = serde_json::from_str(&row?)?;
+                if e.qualified_name == query || e.name == query {
+                    if seen.insert(e.id.clone()) {
+                        out.push(e);
+                    }
+                }
+            }
+        }
+
+        if out.len() < limit {
+            let prefix = format!("{}%", query);
+            let mut pref = self.conn.prepare(
+                "SELECT json FROM entities WHERE name LIKE ?1 OR path LIKE ?1 LIMIT ?2",
+            )?;
+            for row in pref.query_map(params![prefix, (limit - out.len()) as i64], |r| {
+                r.get::<_, String>(0)
+            })? {
+                let e: Entity = serde_json::from_str(&row?)?;
+                if seen.insert(e.id.clone()) {
+                    out.push(e);
+                }
+            }
+        }
+
+        if out.len() < limit && !query.is_empty() {
+            let q = format!("%{}%", query);
+            let mut stmt = self.conn.prepare(
+                "SELECT json FROM entities WHERE name LIKE ?1 OR path LIKE ?1 OR id LIKE ?1 OR json LIKE ?1 LIMIT ?2",
+            )?;
+            for row in stmt.query_map(params![q, (limit - out.len()) as i64], |r| {
+                r.get::<_, String>(0)
+            })? {
+                let e: Entity = serde_json::from_str(&row?)?;
+                if seen.insert(e.id.clone()) {
+                    out.push(e);
+                }
+            }
+        }
+
+        // empty query: return capped sample
+        if query.is_empty() {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT json FROM entities LIMIT ?1")?;
+            let rows = stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0))?;
+            for row in rows {
+                out.push(serde_json::from_str(&row?)?);
+            }
+        }
+
         Ok(out)
     }
 
@@ -226,12 +360,86 @@ lease_ttl_secs = 3600
         Ok(out)
     }
 
+    pub fn entities_overlapping_lines(
+        &self,
+        path: &str,
+        start_line: u32,
+        end_line: u32,
+    ) -> Result<Vec<Entity>> {
+        let ents = self.entities_in_path(path)?;
+        Ok(ents
+            .into_iter()
+            .filter(|e| e.start_line <= end_line && e.end_line >= start_line)
+            .collect())
+    }
+
     pub fn callers_of(&self, entity_id: &str) -> Result<Vec<Entity>> {
         let mut stmt = self.conn.prepare(
             "SELECT e.json FROM edges ed JOIN entities e ON e.id = ed.from_id
              WHERE ed.to_id = ?1 AND ed.edge = 'calls'",
         )?;
         let rows = stmt.query_map(params![entity_id], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(serde_json::from_str(&row?)?);
+        }
+        Ok(out)
+    }
+
+    pub fn callees_of(&self, entity_id: &str) -> Result<Vec<Entity>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.json FROM edges ed JOIN entities e ON e.id = ed.to_id
+             WHERE ed.from_id = ?1 AND ed.edge = 'calls'",
+        )?;
+        let rows = stmt.query_map(params![entity_id], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(serde_json::from_str(&row?)?);
+        }
+        Ok(out)
+    }
+
+    pub fn edges_from(&self, entity_id: &str, edge: &str) -> Result<Vec<EntityEdge>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT from_id, to_id, edge FROM edges WHERE from_id = ?1 AND edge = ?2")?;
+        let rows = stmt.query_map(params![entity_id, edge], |r| {
+            Ok(EntityEdge {
+                from_id: r.get(0)?,
+                to_id: r.get(1)?,
+                edge: r.get(2)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn edges_to(&self, entity_id: &str, edge: &str) -> Result<Vec<EntityEdge>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT from_id, to_id, edge FROM edges WHERE to_id = ?1 AND edge = ?2")?;
+        let rows = stmt.query_map(params![entity_id, edge], |r| {
+            Ok(EntityEdge {
+                from_id: r.get(0)?,
+                to_id: r.get(1)?,
+                edge: r.get(2)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn find_entities_by_name(&self, name: &str) -> Result<Vec<Entity>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT json FROM entities WHERE name = ?1")?;
+        let rows = stmt.query_map(params![name], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
             out.push(serde_json::from_str(&row?)?);
@@ -318,6 +526,11 @@ lease_ttl_secs = 3600
         Ok(())
     }
 
+    pub fn clear_owners(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM owners", [])?;
+        Ok(())
+    }
+
     pub fn owner_for_path(&self, path: &str) -> Result<Option<String>> {
         let mut stmt = self.conn.prepare(
             "SELECT owner, path_prefix FROM owners ORDER BY length(path_prefix) DESC",
@@ -327,7 +540,7 @@ lease_ttl_secs = 3600
         })?;
         for row in rows {
             let (owner, prefix) = row?;
-            if path.starts_with(&prefix) || path == prefix {
+            if path.starts_with(&prefix) || path == prefix.trim_end_matches('/') {
                 return Ok(Some(owner));
             }
         }

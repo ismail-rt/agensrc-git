@@ -1,91 +1,104 @@
 # Agensrc Agent Protocol
 
-Open protocol for coding agents. All operations are available via CLI (`agensrc …`) and MCP tools with the same names.
+Open protocol for coding agents. CLI (`agensrc …`) and MCP tools share the same names.
 
 ## Identity
 
 Every mutating call should include:
 
 - `agent_id` — stable id for the agent/session harness (e.g. `agensrc/cli`, `claude-code/main`)
-- `intent_id` — after `intent.create` / `begin`
+- `intent_id` — after `begin`
 
-## Lifecycle
+## Lifecycle (mandatory)
 
 ```
-init → map → begin(intent) → lease.claim → edit… → evidence.run → merge-check → land → end
+init → map → begin → claim → edit… → evidence → merge-check → land → verify
 ```
 
-### 1. `init`
+### 1. `init` / `hooks install`
 
-Attach agensrc to a git repo. Creates `.agensrc/`.
+Attach agensrc. Creates `.agensrc/`, default policy **on**, installs:
+
+- `.agensrc/hooks/commit-msg` + `pre-push` via `core.hooksPath`
+- `.cursor/hooks.json` and `.claude/settings.json`
 
 ### 2. `map` / `ask`
 
-- `map` — refresh code graph
-- `ask search|entity|callers|owners|contracts|what-changed` — navigate without dumping the tree
+- `map` — incremental tree-sitter graph refresh
+- `ask search|entity|callers|callees|references|imports|importers|owners|contracts|what-changed`
+
+Prefer `ask` over blind repo-wide grep.
 
 ### 3. `begin`
 
-Create or resume an **Intent** + **Session**. Returns `intent_id` and `session_id`.
+Create **Intent** + **Session**. Returns `intent_id` and `session_id`.
 
-### 4. `lease.claim` / `lease.release`
+### 4. `claim` / `lease.release`
 
-Claim paths/symbols before edit. Overlap → error with conflicting agent/intent.
+Claim paths/symbols before edit. Overlap → error. Globs match both directions (`src/**` ↔ `src/lib.rs`).
 
 ### 5. Session events
 
-`session.event` — record explore/edit/tool/verify notes (optional but recommended).
+`session event` — record explore/edit/tool/verify notes.
 
-### 6. `evidence.run`
+### 6. `evidence`
 
-Run configured gate commands; store Evidence objects.
+Run gate commands; store Evidence. Required when `evidence_commands` is set and policy is on.
 
 ### 7. `merge-check`
 
-Compare working tree / branch against target: textual git merge + entity/contract heuristics.
+Vs target branch (`@{upstream}` / main):
+
+- 3-way textual `merge-tree`
+- Signature declaration diffs (fail when external callers break)
+- Proto / SQL / OpenAPI / lockfile-major contract diffs
+- Foreign lease overlap
 
 ### 8. `land`
 
-Create a git commit with trailers:
+Git commit with trailers (Intent = **id**):
 
 ```
-Intent: …
+Intent: <intent_id>
 Status: achieved
-Session: sha256:…
-Evidence: …
+Session: <session_id>
+Evidence: <cmd:exit:id>; …
 Blast-Radius: …
 Leases: …
-Agents: …
+Agents: <agent_id>
 ```
 
-### 9. `end`
+`--force` / `--skip-evidence` denied unless policy allows.
 
-Close session; release remaining leases if still held.
+### 9. `verify`
+
+`agensrc verify --range <rev-range>` checks trailers. Used by pre-push and CI.
 
 ## Multi-agent primitives
 
 | Call | Behavior |
 |------|----------|
-| `claim` | Alias of lease.claim with wait/fail policy |
-| `serialize` | If overlap, return `wait_for: <lease_id>` |
-| `commute-check` | True if two intents touch disjoint paths/symbols |
-| `repair` | After conflict: suggest rebase target + overlapping entities |
+| `claim` | Lease with fail/serialize policy |
+| `serialize` | Return `wait_for` on overlap |
+| `commute-check` | Disjoint after graph expansion |
+| `repair` | Advice after merge-check failure |
 
 ## History (truthful)
 
 | Call | Behavior |
 |------|----------|
-| `history.log` | Refuses if shallow and depth insufficient |
-| `history.blame` | Refuses if shallow boundary would lie |
-| `history.status` | Reports clone depth / filter state |
+| `history.log` / `blame` | Refuse on shallow clones |
+| `history.status` | Reports shallow / partial clone state |
 
 ## Enforcement
 
-Repos may enable `.agensrc/policy.toml`:
+Default `.agensrc/policy.toml`:
 
 ```toml
 require_agensrc_land = true
-block_bare_git_commit = true  # via hooks/pre-commit
+block_bare_git_commit = true
+allow_force = false
+allow_skip_evidence = false
 ```
 
-Agents must use `agensrc land` (or MCP `land`) when policy is on.
+Agents must use `agensrc land` (or MCP `agensrc_land`). Bare `git commit` fails commit-msg when policy is on.

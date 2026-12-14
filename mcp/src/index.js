@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Agensrc MCP server — wraps the `agensrc` CLI so agents use the protocol by default.
+ * Agensrc MCP server — wraps the `agensrc` CLI.
+ * The begin → claim → evidence → land loop is mandatory when policy requires land.
  */
 import { spawn } from "node:child_process";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -9,6 +10,8 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import fs from "node:fs";
+import path from "node:path";
 
 const AGENSRC = process.env.AGENSRC_BIN || "agensrc";
 
@@ -33,20 +36,39 @@ function runAgensrc(args, cwd) {
   });
 }
 
+function policyRequiresLand(cwd) {
+  try {
+    const p = path.join(cwd || process.cwd(), ".agensrc", "policy.toml");
+    if (!fs.existsSync(p)) return true;
+    const text = fs.readFileSync(p, "utf8");
+    return /require_agensrc_land\s*=\s*true/.test(text);
+  } catch {
+    return true;
+  }
+}
+
 const tools = [
   {
     name: "agensrc_init",
-    description: "Initialize agensrc in the current git repo",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    description: "Initialize agensrc (hooks + policy). Required before other tools.",
+    inputSchema: {
+      type: "object",
+      properties: { repo: { type: "string" } },
+      additionalProperties: false,
+    },
   },
   {
     name: "agensrc_map",
-    description: "Refresh the code graph index",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    description: "Refresh the code graph index. Prefer ask over blind grep.",
+    inputSchema: {
+      type: "object",
+      properties: { repo: { type: "string" } },
+    },
   },
   {
     name: "agensrc_ask",
-    description: "Query code graph: search|entity|callers|owners|contracts|what-changed",
+    description:
+      "Query code graph (mandatory navigation): search|entity|callers|callees|references|imports|importers|owners|contracts|what-changed",
     inputSchema: {
       type: "object",
       properties: {
@@ -54,26 +76,28 @@ const tools = [
         query: { type: "string" },
         path: { type: "string" },
         intent: { type: "string" },
+        repo: { type: "string" },
       },
       required: ["kind"],
     },
   },
   {
     name: "agensrc_begin",
-    description: "Start an intent + session before editing",
+    description: "Start an intent + session before editing (mandatory)",
     inputSchema: {
       type: "object",
       properties: {
         goal: { type: "string" },
         agent: { type: "string" },
         model: { type: "string" },
+        repo: { type: "string" },
       },
       required: ["goal"],
     },
   },
   {
     name: "agensrc_claim",
-    description: "Claim path/symbol leases before editing (fail on overlap)",
+    description: "Claim path/symbol leases before editing (mandatory; fails on overlap)",
     inputSchema: {
       type: "object",
       properties: {
@@ -81,6 +105,7 @@ const tools = [
         intent: { type: "string" },
         paths: { type: "array", items: { type: "string" } },
         symbols: { type: "array", items: { type: "string" } },
+        repo: { type: "string" },
       },
       required: ["agent", "intent", "paths"],
     },
@@ -95,17 +120,19 @@ const tools = [
         kind: { type: "string" },
         detail: { type: "string" },
         path: { type: "string" },
+        repo: { type: "string" },
       },
       required: ["session", "kind", "detail"],
     },
   },
   {
     name: "agensrc_merge_check",
-    description: "Semantic + textual merge check before land",
+    description: "Semantic + textual merge check before land (mandatory)",
     inputSchema: {
       type: "object",
       properties: {
         theirs: { type: "string" },
+        repo: { type: "string" },
       },
     },
   },
@@ -117,28 +144,56 @@ const tools = [
       properties: {
         intent: { type: "string" },
         command: { type: "string" },
+        policy: { type: "boolean" },
+        repo: { type: "string" },
       },
-      required: ["intent", "command"],
+      required: ["intent"],
     },
   },
   {
     name: "agensrc_land",
-    description: "Land intent as a structured git commit (preferred over bare git commit)",
+    description:
+      "Land intent as a structured git commit. Do NOT use bare git commit — this is the only allowed land path.",
     inputSchema: {
       type: "object",
       properties: {
         intent: { type: "string" },
         session: { type: "string" },
         subject: { type: "string" },
-        force: { type: "boolean" },
+        repo: { type: "string" },
       },
       required: ["intent", "session"],
     },
   },
   {
+    name: "agensrc_verify",
+    description: "Verify land trailers on a commit range",
+    inputSchema: {
+      type: "object",
+      properties: {
+        range: { type: "string" },
+        repo: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "agensrc_blast_radius",
+    description: "Compute blast radius for dirty paths",
+    inputSchema: {
+      type: "object",
+      properties: {
+        paths: { type: "array", items: { type: "string" } },
+        repo: { type: "string" },
+      },
+    },
+  },
+  {
     name: "agensrc_history_status",
     description: "Check whether history ops are safe (shallow clone detection)",
-    inputSchema: { type: "object", properties: {} },
+    inputSchema: {
+      type: "object",
+      properties: { repo: { type: "string" } },
+    },
   },
   {
     name: "agensrc_serialize",
@@ -148,18 +203,20 @@ const tools = [
       properties: {
         agent: { type: "string" },
         paths: { type: "array", items: { type: "string" } },
+        repo: { type: "string" },
       },
       required: ["agent", "paths"],
     },
   },
   {
     name: "agensrc_commute_check",
-    description: "Check if two path sets commute (independent)",
+    description: "Check if two path sets commute (expanded via code graph)",
     inputSchema: {
       type: "object",
       properties: {
         path_a: { type: "array", items: { type: "string" } },
         path_b: { type: "array", items: { type: "string" } },
+        repo: { type: "string" },
       },
       required: ["path_a", "path_b"],
     },
@@ -171,10 +228,20 @@ const tools = [
       type: "object",
       properties: {
         theirs: { type: "string" },
+        repo: { type: "string" },
       },
     },
   },
 ];
+
+function withRepo(args, a) {
+  if (a.repo) args.unshift("--repo", a.repo);
+  return args;
+}
+
+function cwdFor(a) {
+  return a.repo || process.cwd();
+}
 
 const server = new Server(
   { name: "agensrc", version: "0.1.0" },
@@ -186,38 +253,46 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const name = req.params.name;
   const a = req.params.arguments || {};
+  const cwd = cwdFor(a);
   try {
     let out;
     switch (name) {
       case "agensrc_init":
-        out = await runAgensrc(["init"]);
+        out = await runAgensrc(withRepo(["init"], a), cwd);
         break;
       case "agensrc_map":
-        out = await runAgensrc(["map"]);
+        out = await runAgensrc(withRepo(["map"], a), cwd);
         break;
       case "agensrc_ask": {
         const kind = a.kind;
-        if (kind === "search") out = await runAgensrc(["ask", "search", a.query || ""]);
-        else if (kind === "entity") out = await runAgensrc(["ask", "entity", a.query || ""]);
-        else if (kind === "callers") out = await runAgensrc(["ask", "callers", a.query || ""]);
-        else if (kind === "owners") out = await runAgensrc(["ask", "owners", a.path || ""]);
-        else if (kind === "contracts") out = await runAgensrc(["ask", "contracts"]);
-        else if (kind === "what-changed")
-          out = await runAgensrc(["ask", "what-changed", "--intent", a.intent || ""]);
-        else throw new Error(`unknown ask kind: ${kind}`);
+        let args;
+        if (kind === "search") args = ["ask", "search", a.query || ""];
+        else if (kind === "entity") args = ["ask", "entity", a.query || ""];
+        else if (kind === "callers") args = ["ask", "callers", a.query || ""];
+        else if (kind === "callees") args = ["ask", "callees", a.query || ""];
+        else if (kind === "references") args = ["ask", "references", a.query || ""];
+        else if (kind === "imports") args = ["ask", "imports", a.query || ""];
+        else if (kind === "importers") args = ["ask", "importers", a.query || ""];
+        else if (kind === "owners") args = ["ask", "owners", a.path || ""];
+        else if (kind === "contracts") args = ["ask", "contracts"];
+        else if (kind === "what-changed") {
+          args = ["ask", "what-changed"];
+          if (a.intent) args.push("--intent", a.intent);
+        } else throw new Error(`unknown ask kind: ${kind}`);
+        out = await runAgensrc(withRepo(args, a), cwd);
         break;
       }
       case "agensrc_begin": {
         const args = ["begin", "--goal", a.goal, "--agent", a.agent || "agensrc/mcp"];
         if (a.model) args.push("--model", a.model);
-        out = await runAgensrc(args);
+        out = await runAgensrc(withRepo(args, a), cwd);
         break;
       }
       case "agensrc_claim": {
         const args = ["claim", "--agent", a.agent, "--intent", a.intent];
         for (const p of a.paths || []) args.push("--path", p);
         for (const s of a.symbols || []) args.push("--symbol", s);
-        out = await runAgensrc(args);
+        out = await runAgensrc(withRepo(args, a), cwd);
         break;
       }
       case "agensrc_session_event": {
@@ -231,57 +306,65 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
           a.detail,
         ];
         if (a.path) args.push("--path", a.path);
-        out = await runAgensrc(args);
+        out = await runAgensrc(withRepo(args, a), cwd);
         break;
       }
       case "agensrc_merge_check": {
         const args = ["merge-check"];
         if (a.theirs) args.push("--theirs", a.theirs);
-        out = await runAgensrc(args);
+        out = await runAgensrc(withRepo(args, a), cwd);
         break;
       }
-      case "agensrc_evidence":
-        out = await runAgensrc([
-          "evidence",
-          "--intent",
-          a.intent,
-          "--command",
-          a.command,
-        ]);
+      case "agensrc_evidence": {
+        const args = ["evidence", "--intent", a.intent];
+        if (a.policy) args.push("--policy");
+        else if (a.command) args.push("--command", a.command);
+        else throw new Error("--command or policy=true required");
+        out = await runAgensrc(withRepo(args, a), cwd);
         break;
+      }
       case "agensrc_land": {
-        const args = [
-          "land",
-          "--intent",
-          a.intent,
-          "--session",
-          a.session,
-        ];
+        if (a.force && policyRequiresLand(cwd)) {
+          throw new Error(
+            "force is disabled when require_agensrc_land is true; fix merge-check/leases instead"
+          );
+        }
+        const args = ["land", "--intent", a.intent, "--session", a.session];
         if (a.subject) args.push("--subject", a.subject);
-        if (a.force) args.push("--force");
-        out = await runAgensrc(args);
+        out = await runAgensrc(withRepo(args, a), cwd);
+        break;
+      }
+      case "agensrc_verify": {
+        const args = ["verify", "--range", a.range || "HEAD"];
+        out = await runAgensrc(withRepo(args, a), cwd);
+        break;
+      }
+      case "agensrc_blast_radius": {
+        const args = ["blast-radius"];
+        for (const p of a.paths || []) args.push("--path", p);
+        out = await runAgensrc(withRepo(args, a), cwd);
         break;
       }
       case "agensrc_history_status":
-        out = await runAgensrc(["history", "status"]);
+        out = await runAgensrc(withRepo(["history", "status"], a), cwd);
         break;
       case "agensrc_serialize": {
         const args = ["serialize", "--agent", a.agent];
         for (const p of a.paths || []) args.push("--path", p);
-        out = await runAgensrc(args);
+        out = await runAgensrc(withRepo(args, a), cwd);
         break;
       }
       case "agensrc_commute_check": {
         const args = ["commute-check"];
         for (const p of a.path_a || []) args.push("--path-a", p);
         for (const p of a.path_b || []) args.push("--path-b", p);
-        out = await runAgensrc(args);
+        out = await runAgensrc(withRepo(args, a), cwd);
         break;
       }
       case "agensrc_repair": {
         const args = ["repair"];
         if (a.theirs) args.push("--theirs", a.theirs);
-        out = await runAgensrc(args);
+        out = await runAgensrc(withRepo(args, a), cwd);
         break;
       }
       default:

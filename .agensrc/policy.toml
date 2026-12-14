@@ -1,0 +1,7 @@
+# Agensrc policy — see docs/protocol.md
+require_agensrc_land = true
+block_bare_git_commit = true
+allow_force = false
+allow_skip_evidence = false
+lease_ttl_secs = 3600
+# evidence_commands = ["cargo test -q"]
