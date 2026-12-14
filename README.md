@@ -18,7 +18,7 @@ cargo install --path crates/agensrc
 cd your-git-repo
 agensrc init
 agensrc map
-agensrc begin --goal "Fix auth timeout" --agent cursor/demo --json
+agensrc begin --goal "Fix auth timeout" --agent agensrc/demo --json
 # claim paths, edit, then:
 agensrc land --intent <id> --session <id>
 ```

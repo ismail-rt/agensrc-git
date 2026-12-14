@@ -208,7 +208,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         break;
       }
       case "agensrc_begin": {
-        const args = ["begin", "--goal", a.goal, "--agent", a.agent || "cursor/mcp"];
+        const args = ["begin", "--goal", a.goal, "--agent", a.agent || "agensrc/mcp"];
         if (a.model) args.push("--model", a.model);
         out = await runAgensrc(args);
         break;

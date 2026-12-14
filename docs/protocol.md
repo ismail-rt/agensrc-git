@@ -6,7 +6,7 @@ Open protocol for coding agents. All operations are available via CLI (`agensrc 
 
 Every mutating call should include:
 
-- `agent_id` — stable id for the agent/session harness (e.g. `cursor/composer`, `claude-code/main`)
+- `agent_id` — stable id for the agent/session harness (e.g. `agensrc/cli`, `claude-code/main`)
 - `intent_id` — after `intent.create` / `begin`
 
 ## Lifecycle

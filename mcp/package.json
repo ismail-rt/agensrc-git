@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "MCP server wrapping the agensrc CLI for Cursor and other agents",
+  "description": "MCP server wrapping the agensrc CLI for MCP-compatible agents",
   "bin": {
     "agensrc-mcp": "./src/index.js"
   },

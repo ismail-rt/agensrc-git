@@ -38,3 +38,7 @@ Agents change meaning at high speed; git only versions text — so understanding
 ## Success
 
 On a normal git repo, agents navigate by graph/query, cannot silently collide on leased contracts, land with intent+evidence+session, and get correct-or-refused history answers — while humans keep using the same remote.
+
+## Self-dogfood
+
+Verified on 2026-12-14: `agensrc map` indexed this repo; agents should prefer `ask` over blind search.

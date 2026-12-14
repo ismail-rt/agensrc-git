@@ -1,6 +1,6 @@
 # agensrc MCP server
 
-Wraps the `agensrc` CLI for Cursor / MCP-compatible agents.
+Wraps the `agensrc` CLI for MCP-compatible agents.
 
 ## Setup
 
@@ -9,7 +9,7 @@ cargo build --release -p agensrc
 cd mcp && npm install
 ```
 
-Cursor MCP config example:
+Example MCP config:
 
 ```json
 {
