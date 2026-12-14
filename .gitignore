@@ -1,0 +1,10 @@
+/target/
+**/*.rs.bk
+.DS_Store
+.agensrc/index.db
+.agensrc/index.db-*
+.agensrc/sessions/
+.agensrc/cache/
+node_modules/
+mcp/dist/
+*.log

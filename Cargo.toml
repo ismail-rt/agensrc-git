@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/agensrc",
+    "crates/agensrc-core",
+    "crates/agensrc-git",
+    "crates/agensrc-graph",
+    "crates/agensrc-lease",
+    "crates/agensrc-land",
+    "crates/agensrc-session",
+]
+default-members = ["crates/agensrc"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+agensrc-core = { path = "crates/agensrc-core" }
+agensrc-git = { path = "crates/agensrc-git" }
+agensrc-graph = { path = "crates/agensrc-graph" }
+agensrc-lease = { path = "crates/agensrc-lease" }
+agensrc-land = { path = "crates/agensrc-land" }
+agensrc-session = { path = "crates/agensrc-session" }
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+git2 = "0.19"
+ignore = "0.4"
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+walkdir = "2"
+hex = "0.4"
+tempfile = "3"

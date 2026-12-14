@@ -1,0 +1,16 @@
+[package]
+name = "agensrc-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Git interop for agensrc"
+
+[dependencies]
+agensrc-core.workspace = true
+anyhow.workspace = true
+git2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "agensrc-land"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Semantic merge-check, evidence gates, and land for agensrc"
+
+[dependencies]
+agensrc-core.workspace = true
+agensrc-git.workspace = true
+agensrc-graph.workspace = true
+agensrc-lease.workspace = true
+agensrc-session.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

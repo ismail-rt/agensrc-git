@@ -1,0 +1,18 @@
+[package]
+name = "agensrc-lease"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Path/symbol leases and multi-agent claim primitives"
+
+[dependencies]
+agensrc-core.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
