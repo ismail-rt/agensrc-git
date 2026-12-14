@@ -166,7 +166,7 @@ fn extract_entities(path: &str, lang: &str, src: &str) -> Vec<Entity> {
                 id,
                 path: path.to_string(),
                 name,
-                kind: kind.clone(),
+                kind,
                 start_line: line,
                 end_line: line,
                 language: lang.to_string(),

@@ -177,10 +177,8 @@ fn overlap(a: &[String], b: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for x in a {
         for y in b {
-            if path_overlaps(x, y) || x == y {
-                if !out.contains(x) {
-                    out.push(x.clone());
-                }
+            if (path_overlaps(x, y) || x == y) && !out.contains(x) {
+                out.push(x.clone());
             }
         }
     }

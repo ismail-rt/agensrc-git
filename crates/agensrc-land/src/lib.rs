@@ -34,7 +34,7 @@ impl EvidenceService {
             s.push_str(&String::from_utf8_lossy(&output.stderr));
             if s.len() > 2000 {
                 s.truncate(2000);
-                s.push_str("…");
+                s.push('…');
             }
             s
         };
