@@ -1,8 +1,10 @@
 //! Shared types, hashing, paths, and SQLite store for agensrc.
 
+mod hooks;
 mod store;
 mod types;
 
+pub use hooks::{default_policy_toml, hooks_dir, install_hooks, HOOKS_DIR};
 pub use store::{Store, StoreError};
 pub use types::*;
 
@@ -46,11 +48,13 @@ pub fn content_id_json<T: serde::Serialize>(value: &T) -> anyhow::Result<String>
     Ok(content_id(&bytes))
 }
 
-/// Default policy when file missing.
+/// Repo policy controlling land enforcement.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Policy {
     pub require_agensrc_land: bool,
     pub block_bare_git_commit: bool,
+    pub allow_force: bool,
+    pub allow_skip_evidence: bool,
     pub evidence_commands: Vec<String>,
     pub lease_ttl_secs: u64,
 }
@@ -58,8 +62,10 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            require_agensrc_land: false,
-            block_bare_git_commit: false,
+            require_agensrc_land: true,
+            block_bare_git_commit: true,
+            allow_force: false,
+            allow_skip_evidence: false,
             evidence_commands: vec![],
             lease_ttl_secs: 3600,
         }
@@ -75,7 +81,7 @@ pub fn load_policy(repo: &Path) -> Policy {
     parse_policy_toml(&text)
 }
 
-fn parse_policy_toml(text: &str) -> Policy {
+pub fn parse_policy_toml(text: &str) -> Policy {
     let mut policy = Policy::default();
     for line in text.lines() {
         let line = line.trim();
@@ -88,13 +94,14 @@ fn parse_policy_toml(text: &str) -> Policy {
             match k {
                 "require_agensrc_land" => policy.require_agensrc_land = v == "true",
                 "block_bare_git_commit" => policy.block_bare_git_commit = v == "true",
+                "allow_force" => policy.allow_force = v == "true",
+                "allow_skip_evidence" => policy.allow_skip_evidence = v == "true",
                 "lease_ttl_secs" => {
                     if let Ok(n) = v.parse() {
                         policy.lease_ttl_secs = n;
                     }
                 }
                 "evidence_commands" => {
-                    // simple array: ["a", "b"]
                     let inner = v.trim_start_matches('[').trim_end_matches(']');
                     policy.evidence_commands = inner
                         .split(',')
@@ -126,10 +133,12 @@ mod tests {
 require_agensrc_land = true
 lease_ttl_secs = 120
 evidence_commands = ["cargo test -q", "npm test"]
+allow_force = true
 "#,
         );
         assert!(p.require_agensrc_land);
         assert_eq!(p.lease_ttl_secs, 120);
         assert_eq!(p.evidence_commands.len(), 2);
+        assert!(p.allow_force);
     }
 }

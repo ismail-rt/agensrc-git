@@ -1,10 +1,10 @@
-# Agensrc development agents
+# Agensrc — agent instructions
 
-Follow [hooks/AGENTS.md](hooks/AGENTS.md) for the land protocol.
+This repository is the **agensrc** product. When working here or in a repo with agensrc initialized:
 
-When changing this repo:
+1. Prefer `agensrc ask` over blind `rg`/`grep` for symbols and callers.
+2. Use `agensrc begin` → `claim` → edit → `merge-check` → `land`. Never bare `git commit` when policy is on.
+3. On lease conflicts, serialize; do not `--force` unless policy allows.
+4. Run `cargo test --workspace` and `./benches/dogfood_two_agents.sh` after protocol changes.
 
-1. Prefer `agensrc` commands once initialized on a consumer repo
-2. Keep git as the byte/forge substrate — do not invent a parallel object store
-3. Deterministic core (map/lease/merge-check) must work without an LLM
-4. Run `cargo test --workspace` and `./benches/dogfood_two_agents.sh` before landing large changes
+See [hooks/AGENTS.md](hooks/AGENTS.md) and [docs/protocol.md](docs/protocol.md).

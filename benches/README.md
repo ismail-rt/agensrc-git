@@ -1,23 +1,14 @@
-# Benchmarks / dogfood
-
-## Two-agent collision demo
+# Benches / dogfood
 
 ```bash
 cargo build -p agensrc
 ./benches/dogfood_two_agents.sh
 ```
 
-Compares coordination under agensrc vs bare git mentally:
+Covers:
 
-| Scenario | Bare git | Agensrc |
-|----------|----------|---------|
-| Two agents edit same file | Silent race → merge conflict later | Lease conflict **before** edit |
-| Disjoint files | OK | `commute-check` true → parallel land |
-| Land record | Free-form message | Intent/Session/Evidence trailers |
-
-## Metrics to collect (fleet dogfood)
-
-- % tasks blocked by lease before write
-- % clean lands with intent trailers
-- Token/time spent in `ask` vs unrestricted grep (manual / harness)
-- Semantic merge-check warnings that caught contract files
+1. Lease collision (same path, two agents)
+2. Disjoint commute-check
+3. Bare `git commit` blocked by commit-msg hook
+4. merge-check on signature-shaped edits
+5. Dual land + `agensrc verify`

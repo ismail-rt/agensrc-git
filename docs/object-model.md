@@ -47,14 +47,18 @@ A code symbol or module node in the graph.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `id` | string | `path:name:kind` stable key |
+| `id` | string | `{path}#{qualified}#{kind}@{start_byte}` |
 | `path` | string | File path |
 | `name` | string | Symbol name |
+| `qualified_name` | string | e.g. `Type::method` |
+| `signature` | string | Declaration line |
 | `kind` | `function` \| `class` \| `struct` \| `trait` \| `interface` \| `type` \| `module` \| `other` | |
 | `start_line` / `end_line` | u32 | Span |
+| `start_byte` / `end_byte` | u32 | Byte range |
+| `parent_id` | string? | Containing entity |
 | `language` | string | Detected language |
 
-Edges: `calls`, `defines`, `imports`, `owned_by` (path ownership).
+Edges: `calls`, `defines`, `imports`, `references`. Owners from `CODEOWNERS` when present.
 
 ## Lease
 
@@ -86,27 +90,16 @@ Verification bound to an intent before land.
 | `summary` | string | Short output summary |
 | `at` | RFC3339 | |
 
-## Patch / Changeset
-
-File- and entity-level transform relative to a base commit.
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `base_commit` | string | Git OID |
-| `paths` | string[] | Changed paths |
-| `entities` | string[] | Touched entity ids |
-| `summary` | string | Human/agent summary |
-
-Independent patches (disjoint paths/symbols) are treated as **commutative** for land ordering.
-
 ## Land
 
 Gated promotion to git.
 
 Requirements:
 
-1. Intent status → `achieved` (or explicit abandon path)
-2. Leases held by landing agent cover changed paths (or released after check)
-3. Evidence gates configured for the repo pass
-4. Semantic merge-check vs target branch passes (or override with reason)
-5. Result: ordinary git commit with agensrc trailers + optional notes
+1. Intent status → `achieved`
+2. Leases held by landing agent cover all dirty paths (when `require_agensrc_land`)
+3. Evidence gates configured for the repo pass (unless `allow_skip_evidence`)
+4. Semantic merge-check vs target branch passes (unless `allow_force`)
+5. Result: ordinary git commit with Intent **id** trailers + `refs/notes/agensrc`
+
+Independent work (disjoint paths/symbols after graph expansion) is treated as **commutative** for land ordering.

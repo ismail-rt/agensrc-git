@@ -1,0 +1,37 @@
+name: agensrc
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build -p agensrc --release
+      - name: Test
+        run: cargo test --workspace
+      - name: Verify land trailers (when HEAD is an agensrc land)
+        run: |
+          MSG=$(git log -1 --format=%B)
+          if echo "$MSG" | grep -qE '^Intent: [a-f0-9]{16,}'; then
+            ./target/release/agensrc verify --range HEAD
+          else
+            echo "HEAD is not an agensrc land commit; skipping verify (enable on protected branches after adoption)"
+          fi
+
+  # Template for consuming repos: require trailers on every PR commit
+  # Copy and uncomment:
+  # verify-pr:
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #       with: { fetch-depth: 0 }
+  #     - run: cargo install --path crates/agensrc
+  #     - run: agensrc verify --range "${{ github.event.pull_request.base.sha }}..HEAD"

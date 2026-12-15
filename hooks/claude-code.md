@@ -1,23 +1,16 @@
-# Claude Code / agent harness hooks for agensrc
+# Claude Code + agensrc
 
-Add to your project instructions or Claude Code hooks:
+`agensrc init` / `agensrc hooks install` writes `.claude/settings.json` with a
+`PreToolUse` Bash hook that blocks `git commit`.
 
-## Before editing
-
-```bash
-agensrc begin --goal "$TASK" --agent "claude-code/$SESSION" --json
-agensrc claim --agent "claude-code/$SESSION" --intent "$INTENT_ID" --path <files> --json
-```
-
-## After edits / before finish
+Manual loop reminder:
 
 ```bash
-agensrc session event "$SESSION_ID" --kind edit --detail "batch" --path <file>
-agensrc merge-check --json
-agensrc land --intent "$INTENT_ID" --session "$SESSION_ID"
+agensrc begin --goal "$GOAL" --agent claude-code --json
+agensrc claim --agent claude-code --intent "$INTENT" --path …
+# edit
+agensrc merge-check
+agensrc land --intent "$INTENT" --session "$SESSION"
 ```
 
-## Stop conditions
-
-- If `claim` fails with lease conflict → call `agensrc serialize` and wait or pick other files.
-- If `history status` reports shallow unsafe → do not answer blame questions; report SHALLOW.
+Do not set emergency bypasses; fix leases/merge-check instead.

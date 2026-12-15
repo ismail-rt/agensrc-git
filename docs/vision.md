@@ -14,7 +14,7 @@ Stay **under the git umbrella**:
 - Every land is a real git commit
 - Humans and existing CI keep working unchanged
 
-Build the **full agent-native source layer** on top of git — not a proprietary replacement (not Scion), not a thin demo shim.
+Build the **full agent-native source layer** on top of git — not a proprietary replacement (not Scion). Differentiation: **open + git-pure + enforceable protocol**.
 
 ## The main problem
 
@@ -41,4 +41,4 @@ On a normal git repo, agents navigate by graph/query, cannot silently collide on
 
 ## Self-dogfood
 
-Verified on 2026-12-14: `agensrc map` indexed this repo; agents should prefer `ask` over blind search.
+`./benches/dogfood_two_agents.sh` covers lease collision, bare-commit block, dual land, and verify. Agents should prefer `ask` over blind search.

@@ -81,13 +81,23 @@ pub struct Entity {
     pub start_line: u32,
     pub end_line: u32,
     pub language: String,
+    #[serde(default)]
+    pub qualified_name: String,
+    #[serde(default)]
+    pub signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub start_byte: u32,
+    #[serde(default)]
+    pub end_byte: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntityEdge {
     pub from_id: String,
     pub to_id: String,
-    pub edge: String, // calls | imports | defines
+    pub edge: String, // calls | imports | defines | references
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,14 +123,6 @@ pub struct Evidence {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Changeset {
-    pub base_commit: String,
-    pub paths: Vec<String>,
-    pub entities: Vec<String>,
-    pub summary: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlastRadius {
     pub entity_count: usize,
     pub path_count: usize,
@@ -135,6 +137,7 @@ pub struct MergeCheckResult {
     pub overlapping_entities: Vec<String>,
     pub overlapping_paths: Vec<String>,
     pub contract_hits: Vec<String>,
+    pub breaking_symbols: Vec<String>,
     pub ok: bool,
 }
 
@@ -146,4 +149,17 @@ pub struct HistoryStatus {
     pub treeless: bool,
     pub safe_for_blame: bool,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyResult {
+    pub ok: bool,
+    pub checked: usize,
+    pub failures: Vec<VerifyFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyFailure {
+    pub commit: String,
+    pub reason: String,
 }
