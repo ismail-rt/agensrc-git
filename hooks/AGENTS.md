@@ -15,4 +15,4 @@ Do **not** use bare `git commit`. Land only via `agensrc land`.
 
 On lease conflict: `serialize` / wait / repair — do not force unless policy allows.
 
-Hooks and harness configs installed by `agensrc init` deny bare `git commit`.
+Hooks and harness configs installed by `agensrc init --enforce` deny bare `git commit`. Soft `init` / `map` does not.

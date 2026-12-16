@@ -8,13 +8,38 @@ Open-source agent-native source layer. Git stays the byte store, remotes, and fo
 Agents  →  agensrc (map · ask · lease · merge-check · land · verify)  →  .git / forge / CI
 ```
 
+---
+
+## Proof: text merge clean is not safe
+
+Two agents (or one dirty edit) change a function signature while another file still calls the old shape. Textual merge stays clean. **agensrc merge-check fails** because external callers break.
+
+```bash
+# base: src/pay.rs has charge(amount); src/caller.rs calls charge(10)
+agensrc map
+# edit: pub fn charge(amount: i64, currency: &str) — leave caller.rs unchanged
+agensrc merge-check --json
+```
+
+```json
+{
+  "textual_clean": true,
+  "ok": false,
+  "semantic_risks": [
+    "breaking change with external callers: src/pay.rs: signature changed charge: 'pub fn charge(amount: i64) -> i64' -> 'pub fn charge(amount: i64, currency: &str) -> i64'"
+  ]
+}
+```
+
+AST-clean merge is not safe. Land gates on this check. Reproduce anytime: `./examples/run-semantic-break.sh`
+
 [Vision](docs/vision.md) · [Protocol](docs/protocol.md) · [Object model](docs/object-model.md) · [Upstream git](docs/upstream-git.md)
 
 ---
 
 ## Why this exists
 
-Git versions **text**. Agents change **meaning** — APIs, schemas, call graphs — at high speed. Without a layer on top of git:
+Git versions **text**. Agents change **meaning** — APIs, schemas, call graphs — at high speed.
 
 | Gap | What breaks |
 |-----|-------------|
@@ -24,6 +49,119 @@ Git versions **text**. Agents change **meaning** — APIs, schemas, call graphs 
 | **Enforcement** | Agents skip “preferred” tools and run bare `git commit` |
 
 **Differentiation:** open + git-pure + enforceable protocol — not a proprietary source replacement.
+
+---
+
+## Install
+
+### Binary (recommended)
+
+Download a release for your OS/arch from [Releases](https://github.com/ismail-rt/agensrc-git/releases), unpack, put `agensrc` on your `PATH`:
+
+```bash
+# example — pick the asset matching your machine
+tar -xzf agensrc-0.1.0-$(uname -m | sed 's/x86_64/x86_64/;s/arm64/aarch64/')-*.tar.gz
+# then: chmod +x …/agensrc && mv …/agensrc /usr/local/bin/
+agensrc --version
+```
+
+### From source
+
+Requires a Rust toolchain and `git` on `PATH`.
+
+```bash
+git clone https://github.com/ismail-rt/agensrc-git.git
+cd agensrc-git
+cargo install --path crates/agensrc
+```
+
+### MCP (Cursor / Claude / any MCP host)
+
+```bash
+npm install -g agensrc-mcp
+```
+
+Cursor MCP config:
+
+```json
+{
+  "mcpServers": {
+    "agensrc": {
+      "command": "npx",
+      "args": ["-y", "agensrc-mcp"],
+      "env": {
+        "AGENSRC_BIN": "/usr/local/bin/agensrc"
+      }
+    }
+  }
+}
+```
+
+---
+
+## 60-second try (no hooks)
+
+Does **not** change git hooks or block `git commit`.
+
+```bash
+cd your-git-repo
+
+agensrc map
+# builds / refreshes the code graph (soft-inits .agensrc if needed)
+
+agensrc ask callers charge
+agensrc ask search AuthService
+agensrc ask what-changed
+```
+
+Or run the fixture demo: `./examples/run-semantic-break.sh`
+
+---
+
+## When you want enforcement
+
+```bash
+agensrc init --enforce
+# policy on · commit-msg + pre-push · Cursor/Claude harness files
+
+agensrc begin --goal "Fix auth timeout" --agent my-agent --json
+# → intent_id, session_id
+
+agensrc claim --agent my-agent --intent <intent_id> --path src/auth.rs
+# edit under lease; prefer ask over grep
+
+agensrc merge-check
+agensrc land --intent <intent_id> --session <session_id>
+agensrc verify --range HEAD
+```
+
+Do **not** use bare `git commit` when policy is on. Land only through `agensrc land` (or MCP `agensrc_land`).
+
+```mermaid
+flowchart TD
+  initNode["agensrc init --enforce"]
+  beginNode["begin: Intent and Session"]
+  claimNode["claim: leases"]
+  editNode["edit - prefer ask over grep"]
+  evidenceNode["evidence and policy gates"]
+  mergeCheck["merge-check vs target"]
+  landNode["land: structured git commit"]
+  verifyNode["verify trailers"]
+  blocked["blocked: wait, serialize, or repair"]
+
+  initNode --> beginNode
+  beginNode --> claimNode
+  claimNode -->|overlap| blocked
+  claimNode -->|ok| editNode
+  editNode --> evidenceNode
+  evidenceNode --> mergeCheck
+  mergeCheck -->|fail| blocked
+  mergeCheck -->|ok| landNode
+  landNode --> verifyNode
+  blocked --> claimNode
+```
+
+Soft `agensrc init` (no `--enforce`) only creates the store with policy **off**.
 
 ---
 
@@ -58,134 +196,23 @@ flowchart LR
 
 Languages indexed today: **Rust, Python, TypeScript/TSX, JavaScript, Go** (regex fallback only if parse fails).
 
----
-
-## Mandatory agent loop
-
-```mermaid
-flowchart TD
-  initNode["agensrc init and map"]
-  beginNode["begin: Intent and Session"]
-  claimNode["claim: leases"]
-  editNode["edit - prefer ask over grep"]
-  evidenceNode["evidence and policy gates"]
-  mergeCheck["merge-check vs target"]
-  landNode["land: structured git commit"]
-  verifyNode["verify trailers"]
-  blocked["blocked: wait, serialize, or repair"]
-
-  initNode --> beginNode
-  beginNode --> claimNode
-  claimNode -->|overlap| blocked
-  claimNode -->|ok| editNode
-  editNode --> evidenceNode
-  evidenceNode --> mergeCheck
-  mergeCheck -->|fail| blocked
-  mergeCheck -->|ok| landNode
-  landNode --> verifyNode
-  blocked --> claimNode
-```
-
-Do **not** use bare `git commit`. Land only through `agensrc land` (or MCP `agensrc_land`).
-
----
-
-## Install
-
-Requires a Rust toolchain and a working `git` on `PATH`.
+### Ask instead of grep
 
 ```bash
-git clone https://github.com/ismail-rt/agensrc-git.git
-cd agensrc-git
-cargo install --path crates/agensrc
-```
-
----
-
-## Quick start
-
-```bash
-cd your-git-repo
-
-agensrc init
-# policy on · commit-msg + pre-push · Cursor/Claude harness files
-
-agensrc map
-# build / refresh the code graph
-
-agensrc begin --goal "Fix auth timeout" --agent my-agent --json
-# → intent_id, session_id
-
-agensrc claim --agent my-agent --intent <intent_id> --path src/auth.rs
-# edit under lease; prefer:
-agensrc ask callers --name charge
-agensrc ask callees --name charge
-
-agensrc merge-check
-agensrc land --intent <intent_id> --session <session_id>
-agensrc verify --range HEAD
-```
-
----
-
-## Ask instead of grep
-
-```bash
-agensrc ask search --query "AuthService"
-agensrc ask entity --name charge
-agensrc ask callers --name charge
-agensrc ask callees --name charge
-agensrc ask imports --path src/auth.rs
-agensrc ask importers --path src/auth.rs
+agensrc ask search AuthService
+agensrc ask entity charge
+agensrc ask callers charge
+agensrc ask callees charge
+agensrc ask imports src/auth.rs
+agensrc ask importers src/auth.rs
 agensrc ask what-changed
-agensrc ask owners --path src/auth.rs
+agensrc ask owners src/auth.rs
 ```
 
----
-
-## Enforcement stack
-
-```mermaid
-flowchart TB
-  agent["Agent or human"]
-
-  subgraph harness [1 - Agent harness]
-    cursor["cursor hooks.json"]
-    claude["claude settings.json"]
-    mcp["MCP - no force when policy on"]
-  end
-
-  subgraph localGit [2 - Local git]
-    commitMsg["commit-msg requires land trailers"]
-    prePush["pre-push runs agensrc verify"]
-  end
-
-  subgraph remote [3 - Remote backstop]
-    ci["CI agensrc verify on PR"]
-  end
-
-  agent --> cursor
-  agent --> claude
-  agent --> mcp
-  cursor --> commitMsg
-  claude --> commitMsg
-  mcp --> commitMsg
-  commitMsg --> prePush
-  prePush --> ci
-```
-
-`agensrc init` / `agensrc hooks install` writes:
-
-- `.agensrc/hooks/commit-msg` + `pre-push` (`core.hooksPath=.agensrc/hooks`)
-- `.cursor/hooks.json`
-- `.claude/settings.json`
-
-Copy [hooks/AGENTS.md](hooks/AGENTS.md) into project agent rules. MCP server: [mcp/](mcp/) (`AGENSRC_BIN`).
-
-### Default policy
+### Default enforce policy
 
 ```toml
-# .agensrc/policy.toml
+# .agensrc/policy.toml  (after init --enforce)
 require_agensrc_land = true
 block_bare_git_commit = true
 allow_force = false
@@ -220,9 +247,10 @@ Agents: <agent_id>
 cargo build -p agensrc
 cargo test --workspace
 ./benches/dogfood_two_agents.sh
+./examples/run-semantic-break.sh
 ```
 
-Covers lease collision, bare-commit block, merge-check, dual land, and verify. Details: [benches/README.md](benches/README.md).
+Covers lease collision, bare-commit block, signature hard-break (`textual_clean` + `ok: false`), dual land, verify, and soft-init allowing bare commits. Details: [benches/README.md](benches/README.md).
 
 ---
 
@@ -235,6 +263,7 @@ Covers lease collision, bare-commit block, merge-check, dual land, and verify. D
 | [docs/object-model.md](docs/object-model.md) | Intent, Session, Entity, Lease, Evidence |
 | [docs/upstream-git.md](docs/upstream-git.md) | How agensrc relates to git itself |
 | [AGENTS.md](AGENTS.md) | Short rules for agents working in this repo |
+| [mcp/README.md](mcp/README.md) | MCP server + Cursor config |
 
 ---
 

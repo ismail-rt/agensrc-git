@@ -175,7 +175,7 @@ impl GraphIndexer {
                 };
                 store.put_edge(&EntityEdge {
                     from_id: e.id.clone(),
-                    to_id: to_id,
+                    to_id,
                     edge: "imports".into(),
                 })?;
                 stats.edges += 1;

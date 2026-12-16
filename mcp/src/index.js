@@ -50,10 +50,14 @@ function policyRequiresLand(cwd) {
 const tools = [
   {
     name: "agensrc_init",
-    description: "Initialize agensrc (hooks + policy). Required before other tools.",
+    description:
+      "Initialize agensrc. Soft by default (map/ask, no hooks). Pass enforce=true for land policy + hooks.",
     inputSchema: {
       type: "object",
-      properties: { repo: { type: "string" } },
+      properties: {
+        repo: { type: "string" },
+        enforce: { type: "boolean", description: "Install hooks and turn on land policy" },
+      },
       additionalProperties: false,
     },
   },
@@ -257,9 +261,12 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
   try {
     let out;
     switch (name) {
-      case "agensrc_init":
-        out = await runAgensrc(withRepo(["init"], a), cwd);
+      case "agensrc_init": {
+        const args = ["init"];
+        if (a.enforce) args.push("--enforce");
+        out = await runAgensrc(withRepo(args, a), cwd);
         break;
+      }
       case "agensrc_map":
         out = await runAgensrc(withRepo(["map"], a), cwd);
         break;

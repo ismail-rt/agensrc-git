@@ -28,8 +28,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Attach agensrc to a git repository (installs hooks + policy)
-    Init,
+    /// Attach agensrc to a git repository (soft by default; --enforce for hooks + land policy)
+    Init {
+        /// Install hooks and turn on land / bare-commit policy
+        #[arg(long, default_value_t = false)]
+        enforce: bool,
+    },
     /// Install / refresh git + harness hooks
     Hooks {
         #[command(subcommand)]
@@ -275,20 +279,29 @@ fn run() -> Result<()> {
     let json = cli.json;
 
     match cli.cmd {
-        Commands::Init => {
-            let store = Store::init(&repo)?;
+        Commands::Init { enforce } => {
+            let store = Store::init_with(&repo, enforce)?;
+            let msg = if enforce {
+                format!(
+                    "initialized agensrc in {} (hooks + policy on)",
+                    store.repo.display()
+                )
+            } else {
+                format!(
+                    "initialized agensrc in {} (policy off · map/ask ready)",
+                    store.repo.display()
+                )
+            };
             print_out(
                 json,
                 &serde_json::json!({
                     "ok": true,
                     "repo": store.repo,
                     "agensrc": store.repo.join(".agensrc"),
-                    "hooks": "installed",
+                    "enforce": enforce,
+                    "hooks": if enforce { "installed" } else { "skipped" },
                 }),
-                &format!(
-                    "initialized agensrc in {} (hooks + policy on)",
-                    store.repo.display()
-                ),
+                &msg,
             );
         }
         Commands::Hooks { op } => match op {
@@ -302,7 +315,7 @@ fn run() -> Result<()> {
             }
         },
         Commands::Map => {
-            let store = Store::open(&repo)?;
+            let store = Store::ensure_initialized(&repo)?;
             let stats = GraphIndexer::map_repo(&store)?;
             print_out(
                 json,
@@ -314,7 +327,7 @@ fn run() -> Result<()> {
             );
         }
         Commands::Ask { query } => {
-            let store = Store::open(&repo)?;
+            let store = Store::ensure_initialized(&repo)?;
             match query {
                 AskQuery::Search { query, limit } => {
                     let r = ask_search(&store, &query, limit)?;

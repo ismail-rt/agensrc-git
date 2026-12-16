@@ -13,7 +13,8 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install agensrc
-        run: cargo install --git https://github.com/YOUR_ORG/agensrc --locked
+        run: cargo install --git https://github.com/ismail-rt/agensrc-git --locked
         # or: cargo install --path crates/agensrc
+        # or: download a release binary from https://github.com/ismail-rt/agensrc-git/releases
       - name: Verify land trailers on PR commits
         run: agensrc verify --range "${{ github.event.pull_request.base.sha }}..HEAD"

@@ -1,4 +1,4 @@
-use crate::hooks::{default_policy_toml, install_hooks};
+use crate::hooks::{default_policy_toml, install_hooks, soft_policy_toml};
 use crate::types::*;
 use crate::{agensrc_dir, index_path, SESSIONS_DIR};
 use anyhow::{Context, Result};
@@ -36,7 +36,17 @@ impl Store {
         Ok(store)
     }
 
+    /// Soft init: create store + soft policy, no hooks. Prefer for map/ask trials.
     pub fn init(repo: &Path) -> Result<Self> {
+        Self::init_with(repo, false)
+    }
+
+    /// Enforce init: create store + enforce policy + install hooks.
+    pub fn init_enforce(repo: &Path) -> Result<Self> {
+        Self::init_with(repo, true)
+    }
+
+    pub fn init_with(repo: &Path, enforce: bool) -> Result<Self> {
         let dir = agensrc_dir(repo);
         fs::create_dir_all(dir.join(SESSIONS_DIR))?;
         let db = index_path(repo);
@@ -48,10 +58,19 @@ impl Store {
         store.migrate()?;
         let policy = dir.join(crate::POLICY_FILE);
         if !policy.exists() {
+            let body = if enforce {
+                default_policy_toml()
+            } else {
+                soft_policy_toml()
+            };
+            fs::write(&policy, body)?;
+        } else if enforce {
+            // Opting into enforce: rewrite policy to enforce-on defaults.
             fs::write(&policy, default_policy_toml())?;
         }
-        // Install hooks by default
-        let _ = install_hooks(repo);
+        if enforce {
+            install_hooks(repo)?;
+        }
         Ok(store)
     }
 
@@ -290,10 +309,8 @@ impl Store {
                 r.get::<_, String>(0)
             })? {
                 let e: Entity = serde_json::from_str(&row?)?;
-                if e.qualified_name == query || e.name == query {
-                    if seen.insert(e.id.clone()) {
-                        out.push(e);
-                    }
+                if (e.qualified_name == query || e.name == query) && seen.insert(e.id.clone()) {
+                    out.push(e);
                 }
             }
         }
@@ -554,10 +571,11 @@ impl Store {
         Ok(n as usize)
     }
 
+    /// Open existing store, or soft-init (never installs hooks).
     pub fn ensure_initialized(repo: &Path) -> Result<Self, StoreError> {
         Self::open(repo).or_else(|_| {
-            Store::init(repo)
-                .context("failed to init store")
+            Store::init_with(repo, false)
+                .context("failed to soft-init store")
                 .map_err(StoreError::Other)
         })
     }

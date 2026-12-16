@@ -48,11 +48,10 @@ pub fn diff_contract(path: &str, base: &str, ours: &str) -> Vec<ContractBreaking
     if p.contains("migration") || p.contains("schema.sql") || p.ends_with("schema.prisma") {
         return diff_sqlish(path, base, ours);
     }
-    if p.contains("openapi") || (p.ends_with(".yaml") && p.contains("api")) || p.ends_with(".json")
+    if (p.contains("openapi") || (p.ends_with(".yaml") && p.contains("api")) || p.ends_with(".json"))
+        && (p.contains("openapi") || p.contains("swagger"))
     {
-        if p.contains("openapi") || p.contains("swagger") {
-            return diff_openapi(path, base, ours);
-        }
+        return diff_openapi(path, base, ours);
     }
     if is_lockfile(path) {
         return diff_lockfile_majors(path, base, ours);

@@ -41,4 +41,4 @@ On a normal git repo, agents navigate by graph/query, cannot silently collide on
 
 ## Self-dogfood
 
-`./benches/dogfood_two_agents.sh` covers lease collision, bare-commit block, dual land, and verify. Agents should prefer `ask` over blind search.
+`./benches/dogfood_two_agents.sh` covers lease collision, bare-commit block, signature hard-break (`textual_clean` + external callers), dual land, verify, and soft init. `./examples/run-semantic-break.sh` prints the merge-check JSON. Agents should prefer `ask` over blind search.

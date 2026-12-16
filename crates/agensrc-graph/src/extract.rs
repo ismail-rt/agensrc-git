@@ -29,6 +29,7 @@ pub fn extract_file(path: &str, lang: &str, src: &str) -> Vec<Entity> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_entity(
     path: &str,
     lang: &str,
@@ -79,6 +80,7 @@ fn node_text<'a>(src: &'a str, node: Node) -> &'a str {
     &src[node.start_byte()..node.end_byte().min(src.len())]
 }
 
+#[allow(clippy::manual_find)]
 fn first_child_named<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {

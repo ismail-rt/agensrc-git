@@ -310,10 +310,8 @@ impl LandService {
                 bail!("lease coverage required: claim paths before land");
             }
             for p in &paths {
-                if !LeaseService::path_covered_by_leases(p, &mine) {
-                    if !force {
-                        bail!("path {p} not covered by agent leases");
-                    }
+                if !LeaseService::path_covered_by_leases(p, &mine) && !force {
+                    bail!("path {p} not covered by agent leases");
                 }
             }
         } else if !mine.is_empty() {

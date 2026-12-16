@@ -4,7 +4,9 @@ mod hooks;
 mod store;
 mod types;
 
-pub use hooks::{default_policy_toml, hooks_dir, install_hooks, HOOKS_DIR};
+pub use hooks::{
+    default_policy_toml, ensure_enforce_policy, hooks_dir, install_hooks, soft_policy_toml, HOOKS_DIR,
+};
 pub use store::{Store, StoreError};
 pub use types::*;
 

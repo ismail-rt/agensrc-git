@@ -130,8 +130,32 @@ lease_ttl_secs = 3600
 "#
 }
 
+/// Soft attach: map/ask ready, bare git commit still allowed.
+pub fn soft_policy_toml() -> &'static str {
+    r#"# Agensrc policy — soft (map/ask only). Use `agensrc init --enforce` for land gates.
+require_agensrc_land = false
+block_bare_git_commit = false
+allow_force = false
+allow_skip_evidence = false
+lease_ttl_secs = 3600
+# evidence_commands = ["cargo test -q"]
+"#
+}
+
+/// Ensure `.agensrc/policy.toml` exists with enforce-on defaults (does not overwrite).
+pub fn ensure_enforce_policy(repo: &Path) -> Result<()> {
+    let dir = crate::agensrc_dir(repo);
+    fs::create_dir_all(&dir).context("create .agensrc")?;
+    let policy = dir.join(crate::POLICY_FILE);
+    if !policy.exists() {
+        fs::write(&policy, default_policy_toml())?;
+    }
+    Ok(())
+}
+
 /// Write hook scripts, set core.hooksPath, and emit harness configs.
 pub fn install_hooks(repo: &Path) -> Result<()> {
+    ensure_enforce_policy(repo)?;
     let dir = hooks_dir(repo);
     fs::create_dir_all(&dir).context("create hooks dir")?;
 

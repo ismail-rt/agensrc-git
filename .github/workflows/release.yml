@@ -1,0 +1,97 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-13
+          - target: aarch64-apple-darwin
+            os: macos-14
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build -p agensrc --release --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          BIN="target/${{ matrix.target }}/release/agensrc"
+          STAGE="agensrc-${VERSION}-${{ matrix.target }}"
+          mkdir -p "$STAGE"
+          cp "$BIN" "$STAGE/agensrc"
+          {
+            echo "agensrc ${VERSION} (${{ matrix.target }})"
+            echo
+            echo "1. chmod +x agensrc"
+            echo "2. Move agensrc onto your PATH (e.g. /usr/local/bin)"
+            echo "3. In a git repo: agensrc map && agensrc ask callers charge"
+            echo
+            echo "Soft attach does not install hooks. For land enforcement:"
+            echo "  agensrc init --enforce"
+            echo
+            echo "Docs: https://github.com/ismail-rt/agensrc-git"
+          } > "$STAGE/INSTALL.txt"
+          tar -czf "${STAGE}.tar.gz" "$STAGE"
+          shasum -a 256 "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agensrc-${{ matrix.target }}
+          path: |
+            agensrc-*.tar.gz
+            agensrc-*.tar.gz.sha256
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Collect checksums
+        run: |
+          cd dist
+          cat *.sha256 > SHA256SUMS
+          ls -la
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ## Install
+
+            Download the archive for your OS/arch, unpack, put `agensrc` on your `PATH`.
+
+            Quick try (no hooks):
+
+            ```bash
+            agensrc map
+            agensrc ask callers charge
+            ```
+
+            Enforce land policy when ready: `agensrc init --enforce`
+
+            See the README for the semantic merge-check proof and MCP setup.
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
