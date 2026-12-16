@@ -77,18 +77,22 @@ cargo install --path crates/agensrc
 
 ### MCP (Cursor / Claude / any MCP host)
 
+From a clone (or after `npm install -g agensrc-mcp` when published):
+
 ```bash
-npm install -g agensrc-mcp
+cd mcp && npm install
+export AGENSRC_BIN=/usr/local/bin/agensrc
+node src/index.js
 ```
 
-Cursor MCP config:
+Cursor MCP config (point `args` at this repo’s `mcp/src/index.js`, or use `agensrc-mcp` on PATH):
 
 ```json
 {
   "mcpServers": {
     "agensrc": {
-      "command": "npx",
-      "args": ["-y", "agensrc-mcp"],
+      "command": "node",
+      "args": ["/absolute/path/to/agensrc-git/mcp/src/index.js"],
       "env": {
         "AGENSRC_BIN": "/usr/local/bin/agensrc"
       }
