@@ -56,12 +56,12 @@ Git versions **text**. Agents change **meaning** — APIs, schemas, call graphs 
 
 ### Binary (recommended)
 
-Download a release for your OS/arch from [Releases](https://github.com/ismail-rt/agensrc-git/releases), unpack, put `agensrc` on your `PATH`:
+Download a release for your OS/arch from [Releases](https://github.com/ismail-rt/agensrc-git/releases), unpack, put `agensrc` on your `PATH`. v0.1 ships **Linux (x86_64 + arm64)** and **macOS Apple Silicon**; Intel Mac uses the source install below.
 
 ```bash
 # example — pick the asset matching your machine
-tar -xzf agensrc-0.1.0-$(uname -m | sed 's/x86_64/x86_64/;s/arm64/aarch64/')-*.tar.gz
-# then: chmod +x …/agensrc && mv …/agensrc /usr/local/bin/
+tar -xzf agensrc-0.1.0-aarch64-apple-darwin.tar.gz   # or *-unknown-linux-gnu
+chmod +x agensrc-*/agensrc && sudo mv agensrc-*/agensrc /usr/local/bin/
 agensrc --version
 ```
 
