@@ -5,22 +5,22 @@ MCP server wrapping the `agensrc` CLI. Soft `agensrc_init` does not install hook
 Requires the `agensrc` binary on `PATH`, or set `AGENSRC_BIN`.
 
 ```bash
-npm install -g agensrc-mcp
-# or: npx agensrc-mcp
+cd mcp && npm install
 export AGENSRC_BIN=/path/to/agensrc
-agensrc-mcp
+node src/index.js
+# after npm login + publish: npm install -g agensrc-mcp && agensrc-mcp
 ```
 
 ## Cursor MCP config
 
-Paste into Cursor MCP settings (adjust binary path):
+Paste into Cursor MCP settings (adjust paths):
 
 ```json
 {
   "mcpServers": {
     "agensrc": {
-      "command": "npx",
-      "args": ["-y", "agensrc-mcp"],
+      "command": "node",
+      "args": ["/absolute/path/to/agensrc-git/mcp/src/index.js"],
       "env": {
         "AGENSRC_BIN": "/usr/local/bin/agensrc"
       }
