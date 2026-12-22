@@ -1,0 +1,14 @@
+# .agensrc/policy.toml for pull requests. Copy to your repository.
+require_agensrc_land = true
+profile = "pull_request"      # schema_compat=block, parity=block, impact rules block
+
+[[impact]]
+name = "ios-sources-need-xcode-tests"
+paths = ["ios/Sources/**"]
+require_evidence = ["xcode:test"]
+message = "run: agensrc evidence xcode test"
+
+[[impact]]
+name = "android-sources-need-gradle-tests"
+paths = ["android/**/src/main/**"]
+require_evidence = ["gradle:test", "gradle:lint"]

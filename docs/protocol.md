@@ -56,6 +56,8 @@ Claim paths/symbols before edit. Overlap → error. Globs match both directions 
 
 Run gate commands; store Evidence. Required when `evidence_commands` is set and policy is on.
 
+Provider evidence (`evidence xcode|gradle ...`) runs the real toolchain and stores an Evidence record bound to a snapshot of the working tree. Statuses `build_passed`, `tests_passed`, `analysis_clean`, `lint_passed` are passes; `unavailable`, `skipped`, `no_tests_run`, `stale` exit 3 (**not verified**); failures exit 1. Editing the tree afterwards makes the record `stale`. See [build-evidence.md](build-evidence.md).
+
 ### 7. `merge-check`
 
 Vs target branch (`@{upstream}` / main):
@@ -64,6 +66,8 @@ Vs target branch (`@{upstream}` / main):
 - Signature declaration diffs (fail when external callers break)
 - Proto / SQL / OpenAPI / lockfile-major contract diffs
 - Foreign lease overlap
+- Swift / Kotlin `api_changes` (classified `breaking` / `risk`, `confidence: syntax`), see [language-support.md](language-support.md)
+- Opt-in: JSON Schema compatibility reports (`schema_compat`), feature parity gate and `[[impact]]` evidence rules at `land` (policy profiles), see [policy-profiles.md](policy-profiles.md)
 
 ### 8. `land`
 
@@ -83,7 +87,7 @@ Agents: <agent_id>
 
 ### 9. `verify`
 
-`agensrc verify --range <rev-range>` checks trailers. Used by pre-push and CI.
+`agensrc verify --range <rev-range>` checks trailers. Used by pre-push and CI. When policy sets `schema_compat` to `warn` or `block`, verify also runs merge-check and fails if that gate fails. When `parity` or `[[impact]]` rules are on, verify evaluates those too.
 
 ## Multi-agent primitives
 
@@ -93,6 +97,24 @@ Agents: <agent_id>
 | `serialize` | Return `wait_for` on overlap |
 | `commute-check` | Disjoint after graph expansion |
 | `repair` | Advice after merge-check failure |
+
+Leases are stored in `<git-common-dir>/agensrc/coord.db`, so every linked worktree of a repository shares them. `claim --mode shared_read` takes a read lease; holders heartbeat (`agents heartbeat`) and a lease whose holder went silent is reported `stale` and can be taken over with `--reclaim-stale`. `worktree list|status|conflicts|cleanup` show the cross-worktree picture. Single machine only: see [worktree-coordination.md](worktree-coordination.md).
+
+## Recovery
+
+`session recover` lists unfinished intents (`resumable`, `expired`, ...); `--resume <intent>` opens a continuation session (optionally `--reclaim` expired leases); `--abandon <intent>` releases leases. Neither touches working-tree files. See [codex-integration.md](codex-integration.md).
+
+## Native mobile surface
+
+| Area | Calls |
+|------|-------|
+| Codex | `init --codex`, `codex setup`, `codex status`, `codex doctor`, `codex remove` (project files only) |
+| Evidence | `evidence xcode <build, test, analyze>`, `evidence gradle <build, test, lint, connected-test>`, `evidence list`, `evidence ... status` |
+| Schema | `schema discover`, `validate`, `diff`, `compatibility`, `impact` |
+| Parity | `parity init`, `list`, `status`, `check`, `diff`, `report`, `feature` |
+| Policy | `policy`, `policy profiles`, `policy explain` |
+
+Most of them are also MCP tools (`agensrc_*`); read-only tools carry `readOnlyHint`. Codex project-file setup (`codex setup` / `remove`) stays a CLI step. See [mcp/README.md](../mcp/README.md).
 
 ## History (truthful)
 

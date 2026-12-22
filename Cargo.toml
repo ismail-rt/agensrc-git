@@ -8,6 +8,8 @@ members = [
     "crates/agensrc-lease",
     "crates/agensrc-land",
     "crates/agensrc-session",
+    "crates/agensrc-evidence",
+    "crates/agensrc-parity",
 ]
 default-members = ["crates/agensrc"]
 
@@ -23,6 +25,8 @@ agensrc-graph = { path = "crates/agensrc-graph" }
 agensrc-lease = { path = "crates/agensrc-lease" }
 agensrc-land = { path = "crates/agensrc-land" }
 agensrc-session = { path = "crates/agensrc-session" }
+agensrc-evidence = { path = "crates/agensrc-evidence" }
+agensrc-parity = { path = "crates/agensrc-parity" }
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
@@ -34,12 +38,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
+toml = "0.8"
 walkdir = "2"
 hex = "0.4"
 tempfile = "3"
-tree-sitter = "0.24"
+tree-sitter = "0.25"
 tree-sitter-rust = "0.23"
 tree-sitter-python = "0.23"
 tree-sitter-javascript = "0.23"
 tree-sitter-typescript = "0.23"
 tree-sitter-go = "0.23"
+tree-sitter-swift = "0.7"
+tree-sitter-kotlin-ng = "1.1"

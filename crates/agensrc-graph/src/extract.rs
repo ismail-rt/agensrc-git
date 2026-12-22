@@ -1,8 +1,8 @@
 //! Tree-sitter primary extractors with regex fallback.
 
-use agensrc_core::{Entity, EntityKind};
+use agensrc_core::{Diagnostic, Entity, EntityKind};
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Parser, Tree};
 
 fn compile(pattern: &str) -> Regex {
@@ -18,15 +18,372 @@ pub fn language_for(path: &str) -> Option<&'static str> {
         "tsx" => Some("tsx"),
         "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
         "go" => Some("go"),
+        "swift" => Some("swift"),
+        "kt" | "kts" => Some("kotlin"),
         _ => None,
     }
 }
 
-pub fn extract_file(path: &str, lang: &str, src: &str) -> Vec<Entity> {
-    match extract_tree_sitter(path, lang, src) {
-        Some(ents) if !ents.is_empty() => ents,
-        _ => extract_regex(path, lang, src),
+/// Languages that carry structured declaration facts and structured API diffing.
+pub fn has_structured_facts(lang: &str) -> bool {
+    matches!(lang, "swift" | "kotlin")
+}
+
+fn looks_like_source(lang: &str, src: &str) -> bool {
+    match lang {
+        "kotlin" => src.contains("fun ") || src.contains("class ") || src.contains("object "),
+        "swift" => src.contains("func ") || src.contains("class ") || src.contains("struct "),
+        _ => !src.trim().is_empty(),
     }
+}
+
+pub fn extract_file(path: &str, lang: &str, src: &str) -> Vec<Entity> {
+    extract_file_diag(path, lang, src).0
+}
+
+/// Extract entities and report what the analysis could not do.
+pub fn extract_file_diag(path: &str, lang: &str, src: &str) -> (Vec<Entity>, Vec<Diagnostic>) {
+    let mut diags = Vec::new();
+    if has_structured_facts(lang) {
+        let kotlin_parse = (lang == "kotlin").then(|| expand_kotlin_same_line_bodies(src));
+        let parse_src = kotlin_parse
+            .as_ref()
+            .map(|(text, _)| text.as_str())
+            .unwrap_or(src);
+        let byte_map = kotlin_parse
+            .as_ref()
+            .map(|(_, map)| map.as_slice())
+            .unwrap_or(&[]);
+        let ents = match structured_tree(lang, parse_src) {
+            Some(tree) => {
+                collect_parse_diagnostics(path, lang, parse_src, tree.root_node(), &mut diags);
+                if lang == "kotlin" {
+                    remap_diagnostic_lines(&mut diags, src, parse_src, byte_map);
+                }
+                let mut out = Vec::new();
+                match lang {
+                    "swift" => crate::swift::walk(path, src, tree.root_node(), &mut out, &mut diags),
+                    _ => {
+                        crate::kotlin::walk(path, parse_src, tree.root_node(), &mut out, &mut diags);
+                        remap_kotlin_entities(&mut out, src, byte_map);
+                    }
+                }
+                out
+            }
+            None => Vec::new(),
+        };
+        if !ents.is_empty() {
+            return (ents, diags);
+        }
+        let fallback = extract_regex(path, lang, src);
+        if !fallback.is_empty() {
+            diags.push(Diagnostic {
+                path: path.to_string(),
+                language: lang.to_string(),
+                code: "regex_fallback".into(),
+                message: "tree-sitter produced no declarations; names come from a regex fallback and carry no signature facts".into(),
+                line: 1,
+            });
+        } else if looks_like_source(lang, src) {
+            diags.push(Diagnostic {
+                path: path.to_string(),
+                language: lang.to_string(),
+                code: "unsupported_syntax".into(),
+                message: "no declarations could be indexed; the file uses syntax this extractor does not model".into(),
+                line: 1,
+            });
+        }
+        return (fallback, diags);
+    }
+    match extract_tree_sitter(path, lang, src) {
+        Some(ents) if !ents.is_empty() => (ents, diags),
+        _ => (extract_regex(path, lang, src), diags),
+    }
+}
+
+fn structured_tree(lang: &str, src: &str) -> Option<Tree> {
+    let mut parser = Parser::new();
+    let language = match lang {
+        "swift" => tree_sitter_swift::LANGUAGE.into(),
+        "kotlin" => tree_sitter_kotlin_ng::LANGUAGE.into(),
+        _ => return None,
+    };
+    parser.set_language(&language).ok()?;
+    parser.parse(src, None)
+}
+
+/// tree-sitter-kotlin-ng needs a newline (or `;`) after a class member. Members written on
+/// the same line as `{` become ERROR nodes; for interfaces that ERROR can swallow the rest
+/// of the file. Insert newlines around `{` / `}` outside strings and comments so the
+/// original declarations stay visible. `map[expanded_byte] = original_byte`.
+fn expand_kotlin_same_line_bodies(src: &str) -> (String, Vec<usize>) {
+    let b = src.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len() + 8);
+    let mut map: Vec<usize> = Vec::with_capacity(b.len() + 8);
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'/' && i + 1 < b.len() && b[i + 1] == b'/' {
+            while i < b.len() {
+                push_orig(&mut out, &mut map, b[i], i);
+                if b[i] == b'\n' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b[i] == b'/' && i + 1 < b.len() && b[i + 1] == b'*' {
+            push_orig(&mut out, &mut map, b[i], i);
+            push_orig(&mut out, &mut map, b[i + 1], i + 1);
+            i += 2;
+            while i < b.len() {
+                push_orig(&mut out, &mut map, b[i], i);
+                if b[i] == b'*' && i + 1 < b.len() && b[i + 1] == b'/' {
+                    push_orig(&mut out, &mut map, b[i + 1], i + 1);
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b[i] == b'"' {
+            let triple = i + 2 < b.len() && b[i + 1] == b'"' && b[i + 2] == b'"';
+            if triple {
+                for k in 0..3 {
+                    push_orig(&mut out, &mut map, b[i + k], i + k);
+                }
+                i += 3;
+                while i < b.len() {
+                    if b[i] == b'"' && i + 2 < b.len() && b[i + 1] == b'"' && b[i + 2] == b'"' {
+                        for k in 0..3 {
+                            push_orig(&mut out, &mut map, b[i + k], i + k);
+                        }
+                        i += 3;
+                        break;
+                    }
+                    push_orig(&mut out, &mut map, b[i], i);
+                    i += 1;
+                }
+            } else {
+                push_orig(&mut out, &mut map, b[i], i);
+                i += 1;
+                while i < b.len() {
+                    push_orig(&mut out, &mut map, b[i], i);
+                    if b[i] == b'\\' && i + 1 < b.len() {
+                        push_orig(&mut out, &mut map, b[i + 1], i + 1);
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if b[i] == b'\'' {
+            push_orig(&mut out, &mut map, b[i], i);
+            i += 1;
+            while i < b.len() {
+                push_orig(&mut out, &mut map, b[i], i);
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    push_orig(&mut out, &mut map, b[i + 1], i + 1);
+                    i += 2;
+                    continue;
+                }
+                if b[i] == b'\'' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b[i] == b'{' {
+            push_orig(&mut out, &mut map, b'{', i);
+            let next = next_non_hspace(b, i + 1);
+            if !matches!(next, None | Some(b'}') | Some(b'\n') | Some(b'\r')) {
+                push_inserted_nl(&mut out, &mut map, i);
+            }
+            i += 1;
+            continue;
+        }
+        if b[i] == b'}' {
+            let prev = prev_non_hspace(&out);
+            if !matches!(prev, None | Some(b'{') | Some(b'\n') | Some(b'\r')) {
+                push_inserted_nl(&mut out, &mut map, i);
+            }
+            push_orig(&mut out, &mut map, b'}', i);
+            i += 1;
+            continue;
+        }
+        push_orig(&mut out, &mut map, b[i], i);
+        i += 1;
+    }
+    map.push(src.len());
+    let text = String::from_utf8(out).unwrap_or_else(|_| src.to_string());
+    (text, map)
+}
+
+fn push_orig(out: &mut Vec<u8>, map: &mut Vec<usize>, byte: u8, orig: usize) {
+    out.push(byte);
+    map.push(orig);
+}
+
+fn push_inserted_nl(out: &mut Vec<u8>, map: &mut Vec<usize>, orig: usize) {
+    out.push(b'\n');
+    map.push(orig);
+}
+
+fn next_non_hspace(b: &[u8], mut i: usize) -> Option<u8> {
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    b.get(i).copied()
+}
+
+fn prev_non_hspace(out: &[u8]) -> Option<u8> {
+    let mut i = out.len();
+    while i > 0 {
+        i -= 1;
+        if out[i] != b' ' && out[i] != b'\t' {
+            return Some(out[i]);
+        }
+    }
+    None
+}
+
+fn remap_kotlin_entities(ents: &mut [Entity], original: &str, map: &[usize]) {
+    if map.is_empty() {
+        return;
+    }
+    let mut ids = HashMap::new();
+    for e in ents.iter_mut() {
+        let old = e.id.clone();
+        let sb = map
+            .get(e.start_byte as usize)
+            .copied()
+            .unwrap_or(original.len());
+        let mut eb = map
+            .get(e.end_byte as usize)
+            .copied()
+            .unwrap_or(original.len());
+        if eb < sb {
+            eb = sb;
+        }
+        e.start_byte = sb as u32;
+        e.end_byte = eb as u32;
+        e.start_line = byte_to_line(original, sb);
+        e.end_line = byte_to_line(original, eb.saturating_sub(1).max(sb));
+        e.id = format!(
+            "{}#{}#{:?}@{}",
+            e.path, e.qualified_name, e.kind, e.start_byte
+        )
+        .to_lowercase();
+        ids.insert(old, e.id.clone());
+    }
+    for e in ents.iter_mut() {
+        if let Some(pid) = e.parent_id.clone() {
+            if let Some(nid) = ids.get(&pid) {
+                e.parent_id = Some(nid.clone());
+            }
+        }
+    }
+}
+
+fn remap_diagnostic_lines(
+    diags: &mut [Diagnostic],
+    original: &str,
+    expanded: &str,
+    map: &[usize],
+) {
+    if original == expanded || map.is_empty() {
+        return;
+    }
+    for d in diags.iter_mut() {
+        if d.line == 0 {
+            continue;
+        }
+        let exp_byte = line_to_byte(expanded, d.line);
+        let orig_byte = map.get(exp_byte).copied().unwrap_or(original.len());
+        d.line = byte_to_line(original, orig_byte);
+    }
+}
+
+fn line_to_byte(src: &str, line: u32) -> usize {
+    if line <= 1 {
+        return 0;
+    }
+    let mut seen = 1u32;
+    for (i, c) in src.bytes().enumerate() {
+        if c == b'\n' {
+            seen += 1;
+            if seen == line {
+                return i + 1;
+            }
+        }
+    }
+    src.len()
+}
+
+/// Report syntax errors / missing nodes found by tree-sitter (max 5 per file).
+pub(crate) fn collect_parse_diagnostics(
+    path: &str,
+    lang: &str,
+    src: &str,
+    root: Node,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if !root.has_error() {
+        return;
+    }
+    let mut found = 0usize;
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if (n.is_error() || n.is_missing()) && found < 5 {
+            found += 1;
+            let text: String = src[n.start_byte()..n.end_byte().min(src.len())]
+                .chars()
+                .take(40)
+                .collect();
+            diags.push(Diagnostic {
+                path: path.to_string(),
+                language: lang.to_string(),
+                code: "parse_error".into(),
+                message: format!(
+                    "{} node `{}` near `{}`; declarations in this region may be missing or wrong",
+                    if n.is_missing() { "missing" } else { "error" },
+                    n.kind(),
+                    text.replace('\n', " ")
+                ),
+                line: n.start_position().row as u32 + 1,
+            });
+            continue;
+        }
+        if n.has_error() {
+            let mut c = n.walk();
+            for ch in n.children(&mut c) {
+                stack.push(ch);
+            }
+        }
+    }
+    if found == 0 {
+        diags.push(Diagnostic {
+            path: path.to_string(),
+            language: lang.to_string(),
+            code: "parse_uncertain".into(),
+            message: "parser flagged an error without a locatable error node (known grammar edge case, e.g. members on the same line as `{`); declarations were still extracted but may be incomplete".into(),
+            line: 1,
+        });
+    }
+}
+
+pub(crate) fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -68,6 +425,7 @@ fn make_entity(
         parent_id,
         start_byte: start_byte as u32,
         end_byte: end_byte as u32,
+        facts: None,
     }
 }
 
@@ -78,6 +436,28 @@ fn byte_to_line(src: &str, byte: usize) -> u32 {
 
 fn node_text<'a>(src: &'a str, node: Node) -> &'a str {
     &src[node.start_byte()..node.end_byte().min(src.len())]
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn make_entity_shared(
+    path: &str,
+    lang: &str,
+    name: &str,
+    kind: EntityKind,
+    start_byte: usize,
+    end_byte: usize,
+    src: &str,
+    signature: &str,
+    parent_id: Option<String>,
+    qualified: &str,
+) -> Entity {
+    make_entity(
+        path, lang, name, kind, start_byte, end_byte, src, signature, parent_id, qualified,
+    )
+}
+
+pub(crate) fn node_text_shared<'a>(src: &'a str, node: Node) -> &'a str {
+    node_text(src, node)
 }
 
 #[allow(clippy::manual_find)]
@@ -485,6 +865,34 @@ pub fn extract_regex(path: &str, lang: &str, src: &str) -> Vec<Entity> {
                 EntityKind::Interface,
             ),
         ],
+        "swift" => vec![
+            (
+                r"(?m)^[ \t]*(?:@\w+\s+)*(?:(?:public|open|internal|fileprivate|private|static|final|override|mutating|nonisolated)\s+)*func\s+([A-Za-z_][A-Za-z0-9_]*)",
+                EntityKind::Function,
+            ),
+            (
+                r"(?m)^[ \t]*(?:@\w+\s+)*(?:(?:public|open|internal|fileprivate|private|final)\s+)*(?:class|struct|enum|actor)\s+([A-Za-z_][A-Za-z0-9_]*)",
+                EntityKind::Class,
+            ),
+            (
+                r"(?m)^[ \t]*(?:(?:public|open|internal|fileprivate|private)\s+)*protocol\s+([A-Za-z_][A-Za-z0-9_]*)",
+                EntityKind::Protocol,
+            ),
+        ],
+        "kotlin" => vec![
+            (
+                r"(?m)^[ \t]*(?:context\s*\([^)]*\)\s*)?(?:@\w+\s+)*(?:(?:public|private|protected|internal|override|open|suspend|inline|operator|tailrec)\s+)*fun\s+(?:<[^>]*>\s*)?(?:[A-Za-z_][A-Za-z0-9_<>?,. ]*\.)?([A-Za-z_][A-Za-z0-9_]*)",
+                EntityKind::Function,
+            ),
+            (
+                r"(?m)^[ \t]*(?:@\w+\s+)*(?:(?:public|private|protected|internal|open|abstract|sealed|data|enum|inner|annotation|fun)\s+)*(?:class|interface)\s+([A-Za-z_][A-Za-z0-9_]*)",
+                EntityKind::Class,
+            ),
+            (
+                r"(?m)^[ \t]*(?:(?:public|private|internal)\s+)*object\s+([A-Za-z_][A-Za-z0-9_]*)",
+                EntityKind::Object,
+            ),
+        ],
         _ => vec![],
     };
 
@@ -494,6 +902,9 @@ pub fn extract_regex(path: &str, lang: &str, src: &str) -> Vec<Entity> {
         for cap in re.captures_iter(src) {
             let m = cap.get(0).unwrap();
             let name = cap.get(1).unwrap().as_str();
+            if lang == "kotlin" && name == "interface" {
+                continue;
+            }
             let start = m.start();
             let end = find_block_end(src, start);
             let sig = first_line_sig(src, start, end);
@@ -618,6 +1029,18 @@ fn is_keyword(n: &str) -> bool {
             | "new"
             | "from"
             | "import"
+            | "guard"
+            | "switch"
+            | "catch"
+            | "when"
+            | "func"
+            | "super"
+            | "throw"
+            | "throws"
+            | "where"
+            | "init"
+            | "some"
+            | "inout"
     )
 }
 
@@ -630,6 +1053,10 @@ pub fn extract_imports(lang: &str, src: &str) -> Vec<String> {
             vec![r#"(?m)^import\s+.+?\s+from\s+['\"]([^'\"]+)['\"]"#]
         }
         "go" => vec![r#"(?m)^import\s+(?:\(([^)]+)\)|"([^"]+)")"#],
+        // `import Foo`, `@testable import Foo`, `import struct Foo.Bar` -> module Foo
+        "swift" => vec![r"(?m)^[ \t]*(?:@\w+\s+)*import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"],
+        // `import a.b.C`, `import a.b.*`, `import a.b.C as D`
+        "kotlin" => vec![r"(?m)^[ \t]*import\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:\.\*)?)"],
         _ => vec![],
     };
     for pat in patterns {

@@ -1,0 +1,42 @@
+# EXAMPLE, not exercised on a hosted runner by the agensrc project.
+# The Gradle provider itself was run locally against real Gradle and an Android SDK.
+name: android
+on:
+  pull_request:
+    paths: ["android/**", "schemas/**", ".agensrc/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install agensrc
+        run: cargo install --git https://github.com/ismail-rt/agensrc-git --locked agensrc
+
+      - run: agensrc init
+
+      - name: Unit tests (fresh JUnit reports only; a task that was UP-TO-DATE is "no_tests_run", exit 3)
+        run: agensrc evidence gradle test --no-record --project-dir android --timeout-secs 1500
+
+      - name: Lint
+        run: agensrc evidence gradle lint --no-record --project-dir android
+
+      - name: Connected tests need a device; they are NOT run here
+        run: |
+          # On a runner with an emulator: agensrc evidence gradle connected-test --no-record --project-dir android
+          # Without one the command exits 3 ("unavailable"), which is the honest answer.
+          agensrc evidence gradle status --project-dir android || true
+
+      - name: Feature parity gate
+        run: agensrc parity check

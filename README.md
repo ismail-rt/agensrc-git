@@ -198,7 +198,7 @@ flowchart LR
 | **Trust** | Intent + session + evidence trailers on real git commits; `agensrc verify` on push and CI |
 | **Enforcement** | Hooks + Cursor/Claude harness configs; bare `git commit` fails when policy is on |
 
-Languages indexed today: **Rust, Python, TypeScript/TSX, JavaScript, Go** (regex fallback only if parse fails).
+Languages indexed today: **Rust, Python, TypeScript/TSX, JavaScript, Go, Swift, Kotlin/KTS** (regex fallback only if parse fails). Swift and Kotlin are syntax-level; see [docs/language-support.md](docs/language-support.md). `agensrc languages` prints the live matrix.
 
 ### Ask instead of grep
 
@@ -227,6 +227,44 @@ CI template for consuming repos: [ci/agensrc-verify-template.yml](ci/agensrc-ver
 
 ---
 
+## Native mobile and Codex
+
+Everything below is **opt-in and additive**: a repository that changes nothing keeps its previous behaviour, hooks, policy and JSON output (a test compares old output keys against the pre-change binary). Soft `map`/`ask` never need `init --enforce`.
+
+| Need | Command | Guide |
+|------|---------|-------|
+| Swift / Kotlin awareness | `agensrc map`, `ask`, `merge-check` (classified `api_changes`), `languages` | [language-support.md](docs/language-support.md) |
+| Codex setup (project files only, never `~/.codex`) | `agensrc codex setup\|status\|doctor\|remove`, `init --codex` | [codex-integration.md](docs/codex-integration.md) |
+| Parallel agents in linked worktrees | `claim`, `worktree list\|conflicts`, `leases list`, `agents heartbeat` | [worktree-coordination.md](docs/worktree-coordination.md) |
+| Real Xcode / Gradle results bound to the tree | `evidence xcode build\|test\|analyze`, `evidence gradle build\|test\|lint\|connected-test` | [build-evidence.md](docs/build-evidence.md) |
+| Shared JSON Schema breaking changes | `schema discover\|validate\|diff\|compatibility\|impact` | [schema-compatibility.md](docs/schema-compatibility.md) |
+| iOS/Android feature parity | `parity init\|status\|check\|diff\|report`, `.agensrc/features.yaml` | [feature-parity.md](docs/feature-parity.md) |
+| Policy profiles and evidence rules | `policy profiles\|explain`, `profile = "pull_request"` | [policy-profiles.md](docs/policy-profiles.md) |
+| Interrupted agent sessions | `session recover [--resume\|--abandon]` | [codex-integration.md](docs/codex-integration.md) |
+| CI | GitHub Actions / GitLab examples | [ci/examples](ci/examples/README.md) |
+
+Try it: [examples/native-mobile-monorepo](examples/native-mobile-monorepo/README.md) has eight reproducible demos (`run-all.sh`).
+
+**Codex.** `agensrc codex setup` adds a managed block to the repo's `AGENTS.md` and a project `.codex/config.toml` MCP entry; `agensrc codex remove` takes both out again. **MCP.** The same `agensrc-mcp` server works for Codex, Cursor and Claude; see [mcp/README.md](mcp/README.md).
+
+**Migration.** Upgrading is automatic and one-way for a repo: the first run migrates the local index to schema 3 and moves unexpired leases into a store in the git common dir (`<git-common-dir>/agensrc/coord.db`) so linked worktrees share them. Use one agensrc version per repository, because an older binary does not see those shared leases. Policy files from before keep their meaning. Rollback: `git checkout` the old binary, `agensrc init` re-creates a local index.
+
+**Troubleshooting.**
+
+| Symptom | Cause / fix |
+|---------|-------------|
+| Evidence command exits **3** | Not verified: toolchain missing, no tests ran, or the tree changed during the run. Read the `status`/`reason`; never treat it as a pass |
+| Evidence shows `stale` | A file changed after the run. Re-run the provider |
+| `parity check` says a symbol is not in the index | Run `agensrc map`, or the symbol was renamed |
+| Schema result `unknown`/`unsupported` | The schema uses remote `$ref`s or keywords agensrc does not model; see the caveats in the output |
+| `lease_conflict` from another worktree | Output names holder, branch and worktree; serialize, pick disjoint paths, or wait for the heartbeat to go stale |
+| `codex doctor` fails on hooks | Only with enforcement on: `agensrc hooks install` in that worktree |
+| Policy warning "unknown profile" | Valid profiles: advisory, development, pull_request, release |
+
+**Limitations (read these).** Swift/Kotlin analysis is syntax-level (no type resolution; call edges are name-based). The Xcode provider has been run on real Xcode (macOS package, plus a manual iOS-simulator run); the Gradle provider has been run on real Gradle (JVM tests plus Android unit tests and lint). Connected Android tests still need a device. Codex CLI 0.174.0 loaded the project MCP server after trust and a logged-in turn called `agensrc_ask`. Worktree coordination is single-machine. Parity is a manifest check, not a test result. Schema analysis covers local `$ref`s only. The CI examples have not been run on hosted runners. Full status: [docs/implementation-progress.md](docs/implementation-progress.md) and [docs/implementation-report.md](docs/implementation-report.md).
+
+---
+
 ## What a land looks like
 
 Every land is a **normal git commit** with checkable trailers:
@@ -252,6 +290,7 @@ cargo build -p agensrc
 cargo test --workspace
 ./benches/dogfood_two_agents.sh
 ./examples/run-semantic-break.sh
+examples/native-mobile-monorepo/run-all.sh   # Swift/Kotlin/schema/parity/worktree/Codex demos
 ```
 
 Covers lease collision, bare-commit block, signature hard-break (`textual_clean` + `ok: false`), dual land, verify, and soft-init allowing bare commits. Details: [benches/README.md](benches/README.md).
@@ -265,6 +304,16 @@ Covers lease collision, bare-commit block, signature hard-break (`textual_clean`
 | [docs/vision.md](docs/vision.md) | Mission, problem stack, principles |
 | [docs/protocol.md](docs/protocol.md) | Full agent lifecycle + CLI/MCP contract |
 | [docs/object-model.md](docs/object-model.md) | Intent, Session, Entity, Lease, Evidence |
+| [docs/mobile-development-roadmap.md](docs/mobile-development-roadmap.md) | Native mobile + Codex design, phases, limits |
+| [docs/language-support.md](docs/language-support.md) | Language matrix; what syntax-level means |
+| [docs/codex-integration.md](docs/codex-integration.md) | Codex setup, doctor, session recovery |
+| [docs/worktree-coordination.md](docs/worktree-coordination.md) | Shared leases across linked worktrees |
+| [docs/build-evidence.md](docs/build-evidence.md) | Xcode and Gradle evidence |
+| [docs/schema-compatibility.md](docs/schema-compatibility.md) | JSON Schema compatibility |
+| [docs/feature-parity.md](docs/feature-parity.md) | `.agensrc/features.yaml` and parity |
+| [docs/policy-profiles.md](docs/policy-profiles.md) | Profiles and impact rules |
+| [docs/implementation-progress.md](docs/implementation-progress.md) / [implementation-report.md](docs/implementation-report.md) | Per-phase status and final report |
+| [ci/examples](ci/examples/README.md) | CI workflow examples |
 | [docs/upstream-git.md](docs/upstream-git.md) | How agensrc relates to git itself |
 | [AGENTS.md](AGENTS.md) | Short rules for agents working in this repo |
 | [mcp/README.md](mcp/README.md) | MCP server + Cursor config |

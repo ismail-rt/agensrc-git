@@ -1,0 +1,65 @@
+# EXAMPLE, not exercised on a hosted runner by the agensrc project.
+# One workflow for a native mobile monorepo: decide per platform, then gate parity.
+name: mobile-monorepo
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      ios: ${{ steps.f.outputs.ios }}
+      android: ${{ steps.f.outputs.android }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: f
+        run: |
+          base="origin/${{ github.base_ref }}"
+          git diff --name-only "$base"...HEAD | grep -q '^ios/'     && echo ios=true     >> "$GITHUB_OUTPUT" || echo ios=false     >> "$GITHUB_OUTPUT"
+          git diff --name-only "$base"...HEAD | grep -q '^android/' && echo android=true >> "$GITHUB_OUTPUT" || echo android=false >> "$GITHUB_OUTPUT"
+
+  ios:
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install --git https://github.com/ismail-rt/agensrc-git --locked agensrc
+      - run: agensrc init
+      - run: agensrc evidence xcode test --no-record --destination 'platform=iOS Simulator,name=iPhone 16'
+
+  android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - run: cargo install --git https://github.com/ismail-rt/agensrc-git --locked agensrc
+      - run: agensrc init
+      - run: agensrc evidence gradle test --no-record --project-dir android
+
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: cargo install --git https://github.com/ismail-rt/agensrc-git --locked agensrc
+      - run: agensrc init
+      - name: Parity gate (errors fail; add --strict to fail on warnings, as the release profile does)
+        run: agensrc parity check
+      - name: One-sided changes
+        run: |
+          agensrc parity diff --base "origin/${{ github.base_ref }}"
+      - name: Comment
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          agensrc parity report --format markdown > parity.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file parity.md

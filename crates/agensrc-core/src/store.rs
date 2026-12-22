@@ -18,7 +18,21 @@ pub enum StoreError {
 
 pub struct Store {
     pub repo: PathBuf,
-    conn: Connection,
+    pub(crate) conn: Connection,
+    /// Shared coordination store (leases, agents, worktrees); see `coord.rs`.
+    pub(crate) coord: Connection,
+    pub(crate) coord_path: PathBuf,
+    pub(crate) git: Option<crate::GitContext>,
+}
+
+fn open_coord_for(repo: &Path) -> Result<(Connection, PathBuf, Option<crate::GitContext>)> {
+    let git = crate::GitContext::discover(repo).ok();
+    let path = match &git {
+        Some(g) => g.coord_db_path(),
+        None => agensrc_dir(repo).join(crate::coord::COORD_DB),
+    };
+    let conn = crate::coord::open_coord(&path)?;
+    Ok((conn, path, git))
 }
 
 impl Store {
@@ -28,9 +42,13 @@ impl Store {
             return Err(StoreError::NotInitialized);
         }
         let conn = Connection::open(&db).map_err(|e| StoreError::Other(e.into()))?;
+        let (coord, coord_path, git) = open_coord_for(repo).map_err(StoreError::Other)?;
         let store = Self {
             repo: repo.to_path_buf(),
             conn,
+            coord,
+            coord_path,
+            git,
         };
         store.migrate().map_err(StoreError::Other)?;
         Ok(store)
@@ -51,9 +69,13 @@ impl Store {
         fs::create_dir_all(dir.join(SESSIONS_DIR))?;
         let db = index_path(repo);
         let conn = Connection::open(&db)?;
+        let (coord, coord_path, git) = open_coord_for(repo)?;
         let store = Self {
             repo: repo.to_path_buf(),
             conn,
+            coord,
+            coord_path,
+            git,
         };
         store.migrate()?;
         let policy = dir.join(crate::POLICY_FILE);
@@ -65,8 +87,9 @@ impl Store {
             };
             fs::write(&policy, body)?;
         } else if enforce {
-            // Opting into enforce: rewrite policy to enforce-on defaults.
-            fs::write(&policy, default_policy_toml())?;
+            // Opting into enforce: turn land gates on without wiping profile / schema / parity keys.
+            let existing = fs::read_to_string(&policy).unwrap_or_default();
+            fs::write(&policy, enable_enforce_in_policy(&existing))?;
         }
         if enforce {
             install_hooks(repo)?;
@@ -129,6 +152,11 @@ impl Store {
                 byte_len INTEGER NOT NULL,
                 indexed_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS diagnostics (
+                path TEXT NOT NULL,
+                json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_diagnostics_path ON diagnostics(path);
             CREATE INDEX IF NOT EXISTS idx_entities_path ON entities(path);
             CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name);
             CREATE INDEX IF NOT EXISTS idx_leases_agent ON leases(agent_id);
@@ -146,8 +174,10 @@ impl Store {
             "#,
         );
 
+        // Schema ladder: 2 -> 3 moves leases into the shared coordination store.
+        self.import_legacy_leases()?;
         self.conn.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '2')",
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '3')",
             [],
         )?;
         Ok(())
@@ -197,10 +227,26 @@ impl Store {
         Ok(row.map(|j| serde_json::from_str(&j)).transpose()?)
     }
 
+    pub fn list_sessions(&self) -> Result<Vec<Session>> {
+        let mut stmt = self.conn.prepare("SELECT json FROM sessions")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(serde_json::from_str(&row?)?);
+        }
+        Ok(out)
+    }
+
+    /// Directory with the on-disk JSON mirror of sessions (`.agensrc/sessions`).
+    pub fn sessions_dir(&self) -> PathBuf {
+        agensrc_dir(&self.repo).join(SESSIONS_DIR)
+    }
+
     pub fn clear_entities(&self) -> Result<()> {
         self.conn.execute("DELETE FROM entities", [])?;
         self.conn.execute("DELETE FROM edges", [])?;
         self.conn.execute("DELETE FROM files", [])?;
+        self.conn.execute("DELETE FROM diagnostics", [])?;
         let _ = self.conn.execute("DELETE FROM entities_fts", []);
         Ok(())
     }
@@ -216,7 +262,45 @@ impl Store {
         }
         self.conn
             .execute("DELETE FROM files WHERE path = ?1", params![path])?;
+        self.conn
+            .execute("DELETE FROM diagnostics WHERE path = ?1", params![path])?;
         Ok(())
+    }
+
+    /// Replace stored diagnostics for one path.
+    pub fn put_diagnostics(&self, path: &str, diags: &[Diagnostic]) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM diagnostics WHERE path = ?1", params![path])?;
+        for d in diags {
+            self.conn.execute(
+                "INSERT INTO diagnostics(path, json) VALUES (?1, ?2)",
+                params![path, serde_json::to_string(d)?],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn list_diagnostics(&self, path: Option<&str>) -> Result<Vec<Diagnostic>> {
+        let mut out = Vec::new();
+        match path {
+            Some(p) => {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT json FROM diagnostics WHERE path = ?1 ORDER BY rowid")?;
+                for row in stmt.query_map(params![p], |r| r.get::<_, String>(0))? {
+                    out.push(serde_json::from_str(&row?)?);
+                }
+            }
+            None => {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT json FROM diagnostics ORDER BY path, rowid")?;
+                for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                    out.push(serde_json::from_str(&row?)?);
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn file_hash(&self, path: &str) -> Result<Option<String>> {
@@ -474,46 +558,6 @@ impl Store {
         Ok(ids)
     }
 
-    pub fn put_lease(&self, lease: &Lease) -> Result<()> {
-        let json = serde_json::to_string(lease)?;
-        self.conn.execute(
-            "INSERT OR REPLACE INTO leases(id, agent_id, intent_id, json, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                lease.id,
-                lease.agent_id,
-                lease.intent_id,
-                json,
-                lease.expires_at.to_rfc3339()
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn get_lease(&self, id: &str) -> Result<Option<Lease>> {
-        let mut stmt = self.conn.prepare("SELECT json FROM leases WHERE id = ?1")?;
-        let row: Option<String> = stmt.query_row(params![id], |r| r.get(0)).optional()?;
-        Ok(row.map(|j| serde_json::from_str(&j)).transpose()?)
-    }
-
-    pub fn delete_lease(&self, id: &str) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM leases WHERE id = ?1", params![id])?;
-        Ok(())
-    }
-
-    pub fn active_leases(&self) -> Result<Vec<Lease>> {
-        let now = Utc::now().to_rfc3339();
-        let mut stmt = self
-            .conn
-            .prepare("SELECT json FROM leases WHERE expires_at > ?1")?;
-        let rows = stmt.query_map(params![now], |r| r.get::<_, String>(0))?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(serde_json::from_str(&row?)?);
-        }
-        Ok(out)
-    }
-
     pub fn put_evidence(&self, evidence: &Evidence) -> Result<()> {
         let json = serde_json::to_string(evidence)?;
         self.conn.execute(
@@ -579,4 +623,70 @@ impl Store {
                 .map_err(StoreError::Other)
         })
     }
+
+    pub fn put_lease(&self, lease: &Lease) -> Result<()> {
+        crate::coord::put_lease_conn(&self.coord, lease)
+    }
+
+    pub fn get_lease(&self, id: &str) -> Result<Option<Lease>> {
+        let mut stmt = self
+            .coord
+            .prepare("SELECT json FROM leases WHERE id = ?1")?;
+        let row: Option<String> = stmt.query_row(params![id], |r| r.get(0)).optional()?;
+        Ok(row.map(|j| serde_json::from_str(&j)).transpose()?)
+    }
+
+    pub fn delete_lease(&self, id: &str) -> Result<()> {
+        self.coord
+            .execute("DELETE FROM leases WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Unexpired leases from **every** worktree sharing this coordination store.
+    pub fn active_leases(&self) -> Result<Vec<Lease>> {
+        crate::coord::active_leases_conn(&self.coord)
+    }
+}
+
+/// Turn land gates on in an existing policy file without dropping other keys.
+fn enable_enforce_in_policy(existing: &str) -> String {
+    if existing.trim().is_empty() {
+        return default_policy_toml().to_string();
+    }
+    let mut out = existing.to_string();
+    out = set_toml_bool(&out, "require_agensrc_land", true);
+    out = set_toml_bool(&out, "block_bare_git_commit", true);
+    out
+}
+
+fn set_toml_bool(text: &str, key: &str, value: bool) -> String {
+    let rendered = format!("{key} = {value}");
+    let mut found = false;
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') {
+                return line.to_string();
+            }
+            if let Some(rest) = trimmed.strip_prefix(key) {
+                if rest.trim_start().starts_with('=') {
+                    found = true;
+                    return rendered.clone();
+                }
+            }
+            line.to_string()
+        })
+        .collect();
+    if !found {
+        if !lines.is_empty() && !lines.last().is_some_and(|l| l.is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push(rendered);
+    }
+    let mut s = lines.join("\n");
+    if text.ends_with('\n') || !s.ends_with('\n') {
+        s.push('\n');
+    }
+    s
 }

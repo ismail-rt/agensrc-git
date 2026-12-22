@@ -1,0 +1,44 @@
+# Implementation progress
+
+Persistent tracker for the native-mobile / Codex extension. Statuses: Pending, In progress, Implemented, Tested, Verified, Blocked.
+
+"Verified" means exercised against the real tool or real behavior on this machine. "Tested" means automated tests (possibly with fixtures or mocked tool output) pass. Mocked tests are named as such.
+
+## Baseline (before any change)
+
+Recorded 2026-12-21 on macOS (Xcode 27.3, OpenJDK 22, Node 24, no `gradle` on PATH).
+
+| Check | Result |
+|-------|--------|
+| `cargo test --workspace` | pass: core 2, git 1, graph 7, land 2, lease 4, session 1 (17 tests total incl. 0-test crates) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | pass |
+| `cargo fmt --all --check` | **pre-existing diff** (formatting only; not caused by this work) |
+| `./benches/dogfood_two_agents.sh` | pass |
+| `agensrc map` on `examples/sample-repo` (release, cold) | 0.25 s, 4 files, 7 entities, 2 edges |
+| `agensrc map` on `examples/sample-repo` (release, warm) | 0.01 s |
+| `agensrc map` on this repo (release, first run) | 0.97 s |
+| MCP tests | none existed (`mcp/package.json` had only `start`) |
+
+Final comparison (release builds, median of 5, baseline built from `git archive HEAD`): sample-repo cold 0.031 s -> 0.036 s, warm 0.027 s -> 0.033 s; pre-change source tree cold 0.751 s -> 0.734 s, warm 0.686 s -> 0.665 s; release binary 11.9 MB -> 22.7 MB.
+
+After P1/P2 (grammar bump to tree-sitter 0.25, release build): `map` on `sample-repo` cold 0.28 s / 0.02 s, warm 0.01 s (no meaningful change); release binary 19.98 MB. Dogfood and semantic-break scripts still pass.
+
+## Phase table
+
+Updated at the end of every phase. See the bottom of this file for the live status per task.
+
+| Task ID | Description | Status | Dependencies | Changed files | Test evidence | Remaining limitations | Next action |
+|---------|-------------|--------|--------------|---------------|---------------|-----------------------|-------------|
+| P0 | Baseline + design docs | Done | none | `docs/mobile-development-roadmap.md` and the per-feature docs | baseline above | none | none |
+| P1 | Swift indexing | Tested | P0 | `agensrc-graph/src/{swift,extract,apidiff}.rs`, `agensrc-core/src/types.rs`, store diagnostics, `agensrc languages`, `ask diagnostics`, fixtures `crates/agensrc-graph/fixtures/swift`, `docs/language-support.md` | 26 integration tests (`tests/mobile_langs.rs`, shared with P2), land merge-check tests; run on real tree-sitter-swift 0.7. Not run against a real Xcode project (no compiler involved by design) | Syntax-level only: no type/overload resolution, trailing-closure calls missed, SourceKit not used | Evidence (P5) gives compiler truth |
+| P2 | Kotlin indexing | Tested | P1 (fact model) | `agensrc-graph/src/kotlin.rs`, fixtures `crates/agensrc-graph/fixtures/kotlin`, Gradle module entities | same test file as P1 | Same as P1; one-line bodies are normalized before parse so later declarations stay visible; no kotlinc (missing on this machine) | Gradle evidence (P6) |
+| P3 | Codex integration | Verified (logged-in Codex CLI 0.174.0) | P4 | `agensrc-core/src/codex.rs`, `agensrc-session/src/recover.rs`, `Session` harness/worktree fields, CLI `init --codex`, `codex setup/status/doctor/remove`, `session recover`, MCP tools + `mcp/test/mcp.test.js`, `docs/codex-integration.md` | core codex unit tests, session recover tests, CLI tests `tests/codex_cli.rs`, MCP node tests (**mocked**: fake `AGENSRC_BIN`); live Codex CLI 0.174.0 in an isolated `CODEX_HOME`: trusted project called MCP `agensrc_ask` search `Greeter` and returned indexed Swift entities. `~/.codex/config.toml` was not modified | Codex has no PreToolUse hook equivalent, so bare-commit blocking relies on git hooks | none |
+| P4 | Linked-worktree coordination | Tested | P0 | `agensrc-core/src/{coord,gitctx}.rs`, `agensrc-lease/src/{lib,coordination}.rs`, store schema 3 migration, CLI `worktree`, `agents`, `leases`, `claim --mode/--reclaim-stale`, `docs/worktree-coordination.md` | 3 real `git worktree` acceptance tests via CLI (`tests/worktree_coordination.rs`), thread + 9-process concurrent claim tests (one winner), v2 to v3 migration test, heartbeat/stale/reclaim tests | Single machine only (SQLite in the git common dir); no network coordination; stale detection is heartbeat-based, not process liveness | none |
+| P5 | Xcode evidence | Verified (real Xcode 27.3) | P4 | `agensrc-evidence/src/{xcode,snapshot,redact,runner,config}.rs`, CLI `evidence xcode ...`/`evidence list`, MCP `agensrc_evidence_*`, codex block, `docs/build-evidence.md` | Real: `tests/evidence_cli.rs` (pass, failing test named, compile error, stale after edit, status, unavailable via PATH) on a Swift package, macOS destination; manual run on an iOS simulator. Mocked: 7 Xcode tests in `providers_mocked.rs`. MCP node test | No UI tests, physical devices or coverage; real Xcode tests skip (printing NOT VERIFIED) on machines without Xcode | none |
+| P6 | Gradle evidence | Verified (real Gradle 9.9 + Android SDK 35) | P5 (framework) | `agensrc-evidence/src/{gradle,junit}.rs`, CLI `evidence gradle ...`, `tests/evidence_cli.rs` | Real: JVM `test`/`build` pass, failing test named, compile error, stale-after-edit; Android library `testDebugUnitTest` and `lintDebug` with real JUnit/lint XML; connected-test exits 3 with no device. Mocked tests remain | Connected/instrumentation tests need a device or emulator. Gradle on this machine needed `JAVA_HOME` pointing at JDK 22 because Homebrew Gradle 9 defaults to JDK 27 | none |
+| P7 | JSON Schema compatibility | Tested | P0 | `agensrc-graph/src/schema.rs`, `agensrc-core` (`SchemaReport`, policy `schema_compat`/`schema_direction`), `agensrc-land` merge-check hook, CLI `schema discover/validate/diff/compatibility/impact`, MCP `agensrc_schema_*`, `docs/schema-compatibility.md` | 28 unit tests + 11 real-git CLI tests (`tests/schema_cli.rs`, including `verify` with `schema_compat=block`) + 7 MCP tests (mocked CLI) | Local `$ref` only; `not`/`if`/`patternProperties`/`unevaluated*` etc. unsupported; regex/format not compared; impact is textual; only hand-written schemas tested. When `schema_compat` is on, `verify` runs merge-check | none |
+| P8 | Feature parity | Tested | P5, P6, P7 | `crates/agensrc-parity` (new), CLI `parity init/list/status/check/diff/report/feature`, MCP `agensrc_parity_*`, `docs/feature-parity.md` | 13 unit + 7 real-git CLI tests (`tests/parity_cli.rs`) + MCP node test (mocked CLI) | File-existence and index-name checks only; parity is not a test result; no inference of the manifest; `serde_yaml` is archived upstream | none |
+| P9 | Policy profiles | Tested | P5-P8 | `agensrc-core/src/lib.rs` (profiles, `[[impact]]`, structured TOML pass), `agensrc-land/src/policy_eval.rs`, land/merge-check hooks, CLI `policy explain/profiles`, MCP `agensrc_policy_explain`, `docs/policy-profiles.md` | 3 core unit tests + 11 CLI tests (`tests/policy_profiles.rs`) incl. a real-Xcode end-to-end land that satisfies an impact rule, stale evidence re-blocking, legacy-policy no-op | Impact rules only check recorded evidence (they never run builds); evaluated where `land` runs, not in CI; the legacy hand parser is kept, so a policy that fails TOML parsing yields a warning and structured keys are ignored | none |
+| P10 | CI examples | Examples only | P5-P9 | `ci/examples/{github-actions-ios,github-actions-android,github-actions-monorepo,gitlab-ci}.yml`, `policy.*.toml`, `README.md` | YAML/TOML syntax parsed; every CLI flag used was checked against `--help`; example policies loaded through `agensrc policy explain`. Local Gradle/Xcode commands used by the examples were exercised on this machine | **Never run on a hosted GitHub/GitLab runner.** v0.1.0 binaries exist; this uncommitted work is not in that release, so examples still `cargo install --git` | Run on real runners after a release that includes these commands |
+| P11 | Tests + example monorepo | Tested (demo 5 verified on real Xcode) | all | `examples/native-mobile-monorepo/` (Swift, Kotlin, schema, fixtures, features.yaml, policy, evidence.toml, AGENTS.md, 8 demos, `run-all.sh`), `crates/agensrc/tests/{native_mobile_example,compat_regression}.rs` | 8 demos pass via `run-all.sh` and via `cargo test`; compat test compares keys with the pre-change binary; schema-2 migration, concurrent-claim, interrupted-session and missing-toolchain tests exist in P3/P4/P5 suites | Demos never run Gradle, kotlinc, an emulator or a live Codex; demo 5 is skipped (exit 77, NOT VERIFIED) without Xcode | none |
+| P12 | Docs + final report | Done | all | README, protocol, object-model, mcp/README, roadmap, `docs/implementation-report.md` | links checked by reading; commands in docs were run | Report records what is mocked or unrun | Commit is left to the owner |

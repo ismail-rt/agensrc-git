@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/schemas/payment.schema.json",
+  "title": "PaymentRequest",
+  "type": "object",
+  "properties": {
+    "amountCents": { "type": "integer", "minimum": 1 },
+    "currency": { "type": "string", "enum": ["USD", "EUR"] },
+    "note": { "type": "string" }
+  },
+  "required": ["amountCents", "currency"],
+  "additionalProperties": false
+}

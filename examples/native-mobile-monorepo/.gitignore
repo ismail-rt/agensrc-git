@@ -1,0 +1,8 @@
+# build output (agensrc evidence ignores these when it fingerprints the tree)
+.build/
+build/
+.gradle/
+*.xcresult
+# agensrc local state
+.agensrc/index.db*
+.agensrc/sessions/

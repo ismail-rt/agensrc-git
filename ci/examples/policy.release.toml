@@ -1,0 +1,13 @@
+# .agensrc/policy.toml for release branches: also blocks what could not be verified.
+require_agensrc_land = true
+profile = "release"           # schema_strict=true, parity=strict (warnings block too)
+
+[[impact]]
+name = "any-native-change-needs-build"
+paths = ["ios/**"]
+require_evidence = ["xcode:build", "xcode:test"]
+
+[[impact]]
+name = "android-release"
+paths = ["android/**"]
+require_evidence = ["gradle:build", "gradle:test", "gradle:lint"]
