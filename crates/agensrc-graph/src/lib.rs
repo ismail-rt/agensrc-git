@@ -1,13 +1,18 @@
 //! Deterministic code graph via tree-sitter (regex fallback). No LLM.
 
 mod contracts;
+mod apidiff;
 mod extract;
+mod kotlin;
 mod owners;
+pub mod schema;
+mod swift;
 
 pub use contracts::{diff_contract, is_contract_path, is_lockfile, ContractBreaking};
-pub use extract::{extract_file, language_for};
+pub use apidiff::diff_api;
+pub use extract::{extract_file, extract_file_diag, has_structured_facts, language_for};
 
-use agensrc_core::{content_id, BlastRadius, Entity, EntityEdge, EntityKind, Store};
+use agensrc_core::{content_id, BlastRadius, Diagnostic, Entity, EntityEdge, EntityKind, Store};
 use anyhow::Result;
 use extract::{call_names_in_span, extract_imports, resolve_import_path};
 use ignore::WalkBuilder;
@@ -23,6 +28,10 @@ pub struct MapStats {
     pub entities: usize,
     pub edges: usize,
     pub skipped_unchanged: usize,
+    /// What the analysis could not do (parse errors, unsupported syntax, regex fallback).
+    /// Omitted from JSON when empty so output for existing languages is unchanged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 impl GraphIndexer {
@@ -78,7 +87,8 @@ impl GraphIndexer {
 
             store.delete_entities_for_path(&rel)?;
             stats.files += 1;
-            let entities = extract_file(&rel, lang, &src);
+            let (entities, diags) = extract_file_diag(&rel, lang, &src);
+            store.put_diagnostics(&rel, &diags)?;
             for e in &entities {
                 store.put_entity(e)?;
                 stats.entities += 1;
@@ -152,6 +162,15 @@ impl GraphIndexer {
             // imports once per file — attach to first entity in file or a synthetic
             let lang = language_for(&e.path).unwrap_or("other");
             for imp in extract_imports(lang, src) {
+                if let Some(target) = resolve_structured_import(&all_entities, lang, &imp) {
+                    store.put_edge(&EntityEdge {
+                        from_id: e.id.clone(),
+                        to_id: target,
+                        edge: "imports".into(),
+                    })?;
+                    stats.edges += 1;
+                    continue;
+                }
                 let to_id = if let Some(resolved) = resolve_import_path(&e.path, &imp, lang) {
                     // link to entities in resolved path if any
                     let ents = store.entities_in_path(&resolved)?;
@@ -183,7 +202,52 @@ impl GraphIndexer {
         }
 
         seed_owners(store)?;
+        stats.diagnostics = store.list_diagnostics(None)?;
         Ok(stats)
+    }
+}
+
+/// Swift module / Kotlin package imports resolved against indexed declarations.
+/// Returns `None` when unresolved; the caller records `module:<spec>` (an external module).
+fn resolve_structured_import(all: &[Entity], lang: &str, spec: &str) -> Option<String> {
+    match lang {
+        "swift" => {
+            let module = spec.split('.').next().unwrap_or(spec);
+            // SwiftPM target declared in Package.swift
+            if let Some(m) = all.iter().find(|e| {
+                e.kind == EntityKind::Module
+                    && e.name == module
+                    && e.facts.as_ref().is_some_and(|f| f.tags.iter().any(|t| t == "spm_target"))
+            }) {
+                return Some(m.id.clone());
+            }
+            let prefix = format!("Sources/{module}/");
+            all.iter()
+                .find(|e| e.language == "swift" && e.path.starts_with(&prefix))
+                .map(|e| e.id.clone())
+        }
+        "kotlin" => {
+            if let Some(p) = spec.strip_suffix(".*") {
+                return all
+                    .iter()
+                    .find(|e| {
+                        e.language == "kotlin"
+                            && e.parent_id.is_none()
+                            && e.facts.as_ref().and_then(|f| f.package.as_deref()) == Some(p)
+                    })
+                    .map(|e| e.id.clone());
+            }
+            let (pkg, name) = spec.rsplit_once('.')?;
+            all.iter()
+                .find(|e| {
+                    e.language == "kotlin"
+                        && e.parent_id.is_none()
+                        && e.name == name
+                        && e.facts.as_ref().and_then(|f| f.package.as_deref()) == Some(pkg)
+                })
+                .map(|e| e.id.clone())
+        }
+        _ => None,
     }
 }
 
@@ -355,6 +419,7 @@ pub fn ask_contracts(store: &Store) -> Result<Vec<Entity>> {
                 parent_id: None,
                 start_byte: 0,
                 end_byte: 0,
+                facts: None,
             });
         }
     }
@@ -460,6 +525,27 @@ pub fn diff_signatures(
     base: &str,
     ours: &str,
 ) -> Vec<String> {
+    if language_for(path).is_some_and(has_structured_facts) {
+        // Swift / Kotlin: structured facts. Only breaking findings use the legacy string format
+        // that merge-check parses (`removed <name>` / `signature changed <name>: 'a' -> 'b'`).
+        return diff_api(path, base, ours)
+            .into_iter()
+            .filter(|c| c.severity == "breaking")
+            .map(|c| {
+                let name = c.symbol.rsplit('.').next().unwrap_or(&c.symbol).to_string();
+                if matches!(c.kind.as_str(), "removed" | "renamed") {
+                    format!("{path}: removed {name}")
+                } else if c.old_signature.is_empty() || c.new_signature.is_empty() {
+                    format!("{path}: signature changed {name}: [{}: {}]", c.kind, c.detail)
+                } else {
+                    format!(
+                        "{path}: signature changed {name}: '{}' -> '{}' [{}: {}]",
+                        c.old_signature, c.new_signature, c.kind, c.detail
+                    )
+                }
+            })
+            .collect();
+    }
     let b = declarations_from_source(path, base);
     let o = declarations_from_source(path, ours);
     let bmap: HashMap<_, _> = b.iter().map(|d| (d.name.clone(), d)).collect();
@@ -502,6 +588,85 @@ pub fn expand_paths_via_graph(store: &Store, paths: &[String]) -> Result<Vec<Str
     let mut v: Vec<_> = out.into_iter().collect();
     v.sort();
     Ok(v)
+}
+
+/// One row of the language support matrix (`agensrc languages`).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LanguageSupport {
+    pub id: &'static str,
+    pub extensions: &'static [&'static str],
+    pub parser: &'static str,
+    /// Declaration facts (params, access, async/throws, supertypes) feed API diffing.
+    pub structured_facts: bool,
+    pub incremental_index: bool,
+    /// Optional compiler/LSP assistance that was *detected*. agensrc does not use it to index.
+    pub compiler_assist: Option<CompilerAssist>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CompilerAssist {
+    pub tool: &'static str,
+    pub available: bool,
+    pub used_by_agensrc: bool,
+    pub note: &'static str,
+}
+
+fn on_path(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+        .unwrap_or(false)
+}
+
+/// Supported languages and detected optional toolchains. Indexing never requires the toolchains.
+pub fn language_support() -> Vec<LanguageSupport> {
+    let swift_tool = on_path("sourcekit-lsp")
+        || std::process::Command::new("xcrun")
+            .args(["--find", "sourcekit-lsp"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    let kotlin_tool = on_path("kotlinc") || on_path("kotlin-language-server");
+    let plain = |id, extensions, parser| LanguageSupport {
+        id,
+        extensions,
+        parser,
+        structured_facts: false,
+        incremental_index: true,
+        compiler_assist: None,
+    };
+    vec![
+        plain("rust", &["rs"], "tree-sitter-rust 0.23"),
+        plain("python", &["py"], "tree-sitter-python 0.23"),
+        plain("javascript", &["js", "jsx", "mjs", "cjs"], "tree-sitter-javascript 0.23"),
+        plain("typescript", &["ts", "tsx"], "tree-sitter-typescript 0.23"),
+        plain("go", &["go"], "tree-sitter-go 0.23"),
+        LanguageSupport {
+            id: "swift",
+            extensions: &["swift"],
+            parser: "tree-sitter-swift 0.7",
+            structured_facts: true,
+            incremental_index: true,
+            compiler_assist: Some(CompilerAssist {
+                tool: "sourcekit-lsp",
+                available: swift_tool,
+                used_by_agensrc: false,
+                note: "not used: indexing is syntax-level; overloads and type inference are unresolved",
+            }),
+        },
+        LanguageSupport {
+            id: "kotlin",
+            extensions: &["kt", "kts"],
+            parser: "tree-sitter-kotlin-ng 1.1",
+            structured_facts: true,
+            incremental_index: true,
+            compiler_assist: Some(CompilerAssist {
+                tool: "kotlinc / kotlin-language-server",
+                available: kotlin_tool,
+                used_by_agensrc: false,
+                note: "not used: indexing is syntax-level; types are as written, no import resolution",
+            }),
+        },
+    ]
 }
 
 #[cfg(test)]

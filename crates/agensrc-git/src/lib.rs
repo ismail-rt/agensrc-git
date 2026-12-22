@@ -24,12 +24,14 @@ impl GitRepo {
 
     /// Common git dir (shared across linked worktrees).
     pub fn common_dir(&self) -> PathBuf {
-        self.repo
-            .path()
-            .parent()
-            .filter(|_| self.repo.is_worktree())
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| self.repo.path().to_path_buf())
+        agensrc_core::GitContext::discover(&self.path)
+            .map(|c| c.common_dir)
+            .unwrap_or_else(|_| self.repo.path().to_path_buf())
+    }
+
+    /// True when this checkout is a linked worktree (not the main one).
+    pub fn is_linked_worktree(&self) -> bool {
+        self.repo.is_worktree()
     }
 
     pub fn head_oid(&self) -> Result<String> {

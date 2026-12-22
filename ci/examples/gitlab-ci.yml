@@ -1,0 +1,44 @@
+# EXAMPLE, not exercised on a GitLab runner by the agensrc project.
+stages: [verify]
+
+.agensrc: &agensrc
+  before_script:
+    - cargo install --git https://github.com/ismail-rt/agensrc-git --locked agensrc
+    - agensrc init
+  variables:
+    GIT_DEPTH: "0" # schema compatibility and parity diff need history
+
+parity:
+  <<: *agensrc
+  stage: verify
+  image: rust:1
+  script:
+    - agensrc parity check
+    - agensrc parity report --format markdown | tee parity.md
+  artifacts:
+    paths: [parity.md]
+
+schema-compat:
+  <<: *agensrc
+  stage: verify
+  image: rust:1
+  script:
+    - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - |
+      for f in $(agensrc --json schema discover | python3 -c 'import sys,json; print("\n".join(x["path"] for x in json.load(sys.stdin)))'); do
+        git diff --quiet "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" -- "$f" && continue
+        agensrc schema compatibility --path "$f" --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" || [ $? -eq 2 ]
+      done
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+android-test:
+  <<: *agensrc
+  stage: verify
+  image: gradle:8-jdk17
+  script:
+    - agensrc evidence gradle test --no-record --project-dir android
+  rules:
+    - changes: ["android/**/*"]
+# iOS needs a macOS runner (tag it, e.g. `tags: [macos]`) running the same
+# `agensrc evidence xcode test --no-record` command as in github-actions-ios.yml.

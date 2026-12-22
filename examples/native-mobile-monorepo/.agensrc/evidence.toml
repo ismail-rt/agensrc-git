@@ -1,0 +1,11 @@
+# Optional: every key is auto-detected when omitted.
+[xcode]
+scheme = "Payments"
+destination = "platform=macOS"      # SwiftPM package; use an iOS Simulator destination for an app target
+timeout_secs = 900
+
+[gradle]
+project_dir = "android"
+test_task = "test"
+lint_task = "lint"                   # Android Gradle plugin task; plain JVM modules have none
+timeout_secs = 1800

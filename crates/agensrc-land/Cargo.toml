@@ -7,6 +7,8 @@ description = "Semantic merge-check, evidence gates, and land for agensrc"
 
 [dependencies]
 agensrc-core.workspace = true
+agensrc-evidence.workspace = true
+agensrc-parity.workspace = true
 agensrc-git.workspace = true
 agensrc-graph.workspace = true
 agensrc-lease.workspace = true

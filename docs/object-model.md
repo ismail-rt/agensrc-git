@@ -73,8 +73,14 @@ Exclusive claim while work is in flight.
 | `symbols` | string[] | Entity ids |
 | `expires_at` | RFC3339 | Expiry |
 | `created_at` | RFC3339 | |
+| `worktree_id` | string | Worktree that holds it (empty on pre-schema-3 leases) |
+| `mode` | `exclusive_write` \| `shared_read` | Default `exclusive_write` |
+| `resource_kind` | string | `path`, `symbol`, `schema`, `feature`, `generated`, `lockfile`, `build_config` |
+| `heartbeat_at` | RFC3339? | Last liveness signal; absent means `created_at` |
+| `branch` | string? | Branch checked out in the holder's worktree |
 
-Overlapping active leases on the same path/symbol are rejected.
+Overlapping active leases on the same path/symbol are rejected (a `shared_read` lease only conflicts with an `exclusive_write` holder).
+
 
 ## Evidence
 
@@ -89,6 +95,25 @@ Verification bound to an intent before land.
 | `passed` | bool | |
 | `summary` | string | Short output summary |
 | `at` | RFC3339 | |
+| `provider` | string? | `xcode`, `gradle`; absent for `evidence --command` records |
+| `kind` | string? | `build`, `test`, `analyze`, `lint`, `connected-test` |
+| `status` | string? | `build_passed`, `tests_passed`, `analysis_clean`, `lint_passed` (passes); `build_failed`, `tests_failed`, ... (failures); `unavailable`, `skipped`, `no_tests_run`, `stale` (not verified) |
+| `snapshot` | object? | `SnapshotRef`: HEAD plus a digest of changed non-build files. Evidence is *fresh* only while the tree still matches |
+| `details`, `artifacts`, `duration_ms` | | Parsed test counts / failures, result bundles, runtime |
+
+Only the four pass statuses count as verification. Secrets are redacted from `summary` and `details`.
+
+## Session additions
+
+`harness` (`codex`, `cursor`, `claude-code`), `worktree_id`, `branch` and the starting `HEAD` are recorded so `session recover` can tell a resumable session from one whose branch moved.
+
+## Declaration facts (Swift, Kotlin)
+
+`Entity.facts` (`DeclFacts`) carries structured declaration data (access and effective access, parameters with labels/defaults, return type, async/throws, generics, inherited types, annotations, tags, `confidence: "syntax"`). Other languages keep the first-line `signature` only. `merge-check` turns fact changes into `api_changes` (`kind`, `severity`, `confidence`).
+
+## Feature manifest and policy (files, not store objects)
+
+`.agensrc/features.yaml` (parity), `.agensrc/evidence.toml` (provider settings) and `.agensrc/policy.toml` profiles / `[[impact]]` rules are plain committed files; see [feature-parity.md](feature-parity.md), [build-evidence.md](build-evidence.md), [policy-profiles.md](policy-profiles.md).
 
 ## Land
 

@@ -16,3 +16,7 @@ Do **not** use bare `git commit`. Land only via `agensrc land`.
 On lease conflict: `serialize` / wait / repair — do not force unless policy allows.
 
 Hooks and harness configs installed by `agensrc init --enforce` deny bare `git commit`. Soft `init` / `map` does not.
+
+## Codex
+
+`agensrc codex setup` (or `init --codex`) writes a managed block in the repo `AGENTS.md` between `<!-- agensrc:codex:begin -->` and `<!-- agensrc:codex:end -->`, plus a project `.codex/config.toml` MCP entry. Text outside those markers is left alone. `agensrc codex remove` deletes only that managed text. Global `~/.codex` is never written. See [docs/codex-integration.md](../docs/codex-integration.md).

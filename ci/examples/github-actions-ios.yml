@@ -1,0 +1,51 @@
+# EXAMPLE, not exercised on a hosted runner by the agensrc project.
+# iOS / Swift: real xcodebuild evidence, schema compatibility, parity gate.
+name: ios
+on:
+  pull_request:
+    paths: ["ios/**", "schemas/**", ".agensrc/**"]
+
+permissions:
+  contents: read
+  pull-requests: write # only needed for the parity comment; fork PRs cannot comment
+
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # schema compatibility and parity diff need the base revision
+
+      - name: Install agensrc
+        run: cargo install --git https://github.com/ismail-rt/agensrc-git --locked agensrc
+
+      - name: Init (soft mode, no hooks and no enforcement)
+        run: agensrc init
+
+      - name: Xcode tests (exit 0 = verified pass; 1 = failed; 3 = NOT verified, which fails the job)
+        run: |
+          agensrc evidence xcode test --no-record \
+            --scheme App \
+            --destination 'platform=iOS Simulator,name=iPhone 16'
+
+      - name: Schema compatibility against the PR base
+        run: |
+          for f in $(agensrc --json schema discover | python3 -c 'import sys,json; print("\n".join(x["path"] for x in json.load(sys.stdin)))'); do
+            git diff --quiet "origin/${{ github.base_ref }}" -- "$f" && continue
+            echo "== $f"
+            # exit 2 (potentially breaking) is a warning here; 1 (breaking) and 3 (not verified) fail
+            agensrc schema compatibility --path "$f" --base "origin/${{ github.base_ref }}" || [ $? -eq 2 ]
+          done
+
+      - name: Feature parity gate
+        run: agensrc parity check
+
+      - name: Parity report comment
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          agensrc parity report --format markdown > parity.md
+          agensrc parity diff --base "origin/${{ github.base_ref }}" >> parity.md || true
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file parity.md

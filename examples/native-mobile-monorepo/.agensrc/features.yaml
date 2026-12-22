@@ -1,0 +1,22 @@
+# Feature parity manifest (agensrc). agensrc checks that these claims are backed by files on disk
+# and symbols in the index; it does not run your tests.
+version: 1
+platforms: [ios, android]
+
+features:
+  - id: payments
+    name: Charge a payment
+    owner: payments-team
+    status: active
+    platforms:
+      ios:
+        status: implemented
+        paths: ["ios/Sources/Payments/**"]
+        tests: ["ios/Tests/PaymentsTests/**"]
+        symbols: [charge]
+      android:
+        status: implemented
+        paths: ["android/payments/src/main/**"]
+        tests: ["android/payments/src/test/**"]
+        symbols: [charge]
+    schemas: ["schemas/payment.schema.json"]

@@ -17,4 +17,10 @@ jobs:
       - name: Test
         run: cargo test --workspace
       - name: Clippy
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: MCP tests
+        working-directory: mcp
+        run: npm ci && npm test

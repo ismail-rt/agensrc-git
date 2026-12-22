@@ -5,10 +5,14 @@ use agensrc_core::{
 };
 use agensrc_git::GitRepo;
 use agensrc_graph::{
-    blast_radius, diff_contract, diff_signatures, is_contract_path, is_lockfile,
+    blast_radius, diff_api, diff_contract, diff_signatures, extract_file_diag,
+    has_structured_facts, is_contract_path, is_lockfile, language_for,
 };
 use agensrc_lease::LeaseService;
 use agensrc_session::{IntentService, SessionService};
+
+pub mod policy_eval;
+pub use policy_eval::{PolicyEvaluation, PolicyFinding};
 use anyhow::{bail, Result};
 use chrono::Utc;
 use serde::Serialize;
@@ -21,6 +25,9 @@ pub struct LandResult {
     pub intent_id: String,
     pub session_id: String,
     pub blast_radius_summary: String,
+    /// Non-blocking policy findings (impact rules and parity set to `warn`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub policy_warnings: Vec<String>,
 }
 
 pub struct EvidenceService;
@@ -50,6 +57,13 @@ impl EvidenceService {
             passed: output.status.success(),
             summary,
             at: Utc::now(),
+            provider: None,
+            kind: None,
+            status: None,
+            snapshot: None,
+            details: None,
+            artifacts: vec![],
+            duration_ms: None,
         };
         ev.id = content_id_json(&ev)?;
         store.put_evidence(&ev)?;
@@ -116,10 +130,21 @@ impl MergeCheckService {
         let mut contract_hits: Vec<String> = Vec::new();
         let mut semantic_risks: Vec<String> = Vec::new();
         let mut breaking_symbols: Vec<String> = Vec::new();
+        let mut api_changes: Vec<agensrc_core::ApiChange> = Vec::new();
+        let mut analysis_notes: Vec<String> = Vec::new();
+        let mut schema_reports: Vec<agensrc_core::SchemaReport> = Vec::new();
+        let mut schema_block = false;
+        let policy = load_policy(&store.repo);
 
         // Lease overlaps with other agents
         for lease in store.active_leases()? {
-            if self_agent.is_some_and(|a| a == lease.agent_id) {
+            // Own leases (same agent, same worktree) are never a risk; the same agent id in
+            // another worktree is, and shared_read leases do not block edits.
+            let mine = lease.worktree_id.is_empty() || lease.worktree_id == store.worktree_id();
+            if self_agent.is_some_and(|a| a == lease.agent_id) && mine {
+                continue;
+            }
+            if lease.mode == agensrc_core::LeaseMode::SharedRead {
                 continue;
             }
             for p in &paths {
@@ -152,6 +177,30 @@ impl MergeCheckService {
             } else {
                 git.show_blob(ours_rev, p)?.unwrap_or_default()
             };
+
+            if let Some(lang) = language_for(p).filter(|l| has_structured_facts(l)) {
+                // Swift / Kotlin: structured, syntax-level API diff with explicit limits.
+                for c in diff_api(p, &base_blob, &ours_blob) {
+                    if c.confidence == "inferred" {
+                        semantic_risks.push(format!(
+                            "{p}: {} `{}` (inferred, not compiler-verified): {}",
+                            c.kind, c.symbol, c.detail
+                        ));
+                    } else if c.severity == "risk" {
+                        semantic_risks.push(format!("{p}: {} `{}`: {}", c.kind, c.symbol, c.detail));
+                    }
+                    api_changes.push(c);
+                }
+                if !ours_blob.is_empty() {
+                    for d in extract_file_diag(p, lang, &ours_blob).1 {
+                        analysis_notes.push(format!("{p}:{} {}: {}", d.line, d.code, d.message));
+                    }
+                }
+                let note = format!("{lang} analysis is syntax-level (tree-sitter): overloads, type inference, and call relationships are not compiler-verified; renames are inferred");
+                if !analysis_notes.contains(&note) {
+                    analysis_notes.push(note);
+                }
+            }
 
             if !base_blob.is_empty() || !ours_blob.is_empty() {
                 for br in diff_signatures(p, &base_blob, &ours_blob) {
@@ -198,6 +247,47 @@ impl MergeCheckService {
                 }
             }
 
+            if policy.schema_compat != "off" && p.ends_with(".json") {
+                use agensrc_graph::schema::{compare, looks_like_schema, Direction, Side};
+                if looks_like_schema(p, &base_blob).or_else(|| looks_like_schema(p, &ours_blob)).is_some() {
+                    let dir = Direction::parse(&policy.schema_direction).unwrap_or(Direction::Full);
+                    let base_read = |q: &str| git.show_blob(&base, q).ok().flatten();
+                    let ours_read = |q: &str| {
+                        fs::read_to_string(store.repo.join(q))
+                            .ok()
+                            .or_else(|| git.show_blob(ours_rev, q).ok().flatten())
+                    };
+                    let mut r = compare(
+                        Side { path: p, load: &base_read },
+                        Side { path: p, load: &ours_read },
+                        dir,
+                        p,
+                    );
+                    r.base = Some(base.clone());
+                    match r.outcome.as_str() {
+                        "compatible" => {}
+                        "breaking" => {
+                            semantic_risks.push(format!("schema {p}: breaking change ({} direction)", r.direction));
+                            if policy.schema_compat == "block" {
+                                schema_block = true;
+                            }
+                        }
+                        other => {
+                            semantic_risks.push(format!(
+                                "schema {p}: {other} (not verified compatible; run `agensrc schema compatibility --path {p}`)"
+                            ));
+                            // strict profiles (release) do not accept "could not verify" either
+                            if policy.schema_compat == "block" && policy.schema_strict && other != "potentially_breaking" {
+                                schema_block = true;
+                            }
+                        }
+                    }
+                    if !r.changes.is_empty() {
+                        schema_reports.push(r);
+                    }
+                }
+            }
+
             if is_contract_path(p) {
                 if is_lockfile(p) {
                     let breaks = diff_contract(p, &base_blob, &ours_blob);
@@ -227,6 +317,75 @@ impl MergeCheckService {
             }
         }
 
+        // A schema whose `$ref` target changed must be re-checked even if the schema file itself did not.
+        if policy.schema_compat != "off" {
+            use agensrc_graph::schema::{compare, discover, local_ref_paths, Direction, Side};
+            let dir = Direction::parse(&policy.schema_direction).unwrap_or(Direction::Full);
+            let changed: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
+            let base_read = |q: &str| git.show_blob(&base, q).ok().flatten();
+            let ours_read = |q: &str| {
+                fs::read_to_string(store.repo.join(q))
+                    .ok()
+                    .or_else(|| git.show_blob(ours_rev, q).ok().flatten())
+            };
+            for s in discover(&store.repo) {
+                if changed.contains(s.path.as_str()) {
+                    continue; // already compared in the per-path loop
+                }
+                let ours_text = ours_read(&s.path).unwrap_or_default();
+                let refs = local_ref_paths(&s.path, &ours_text);
+                let base_text = base_read(&s.path).unwrap_or_default();
+                let base_refs = local_ref_paths(&s.path, &base_text);
+                let hit = refs
+                    .iter()
+                    .chain(base_refs.iter())
+                    .any(|r| changed.contains(r.as_str()));
+                if !hit {
+                    continue;
+                }
+                let mut r = compare(
+                    Side {
+                        path: &s.path,
+                        load: &base_read,
+                    },
+                    Side {
+                        path: &s.path,
+                        load: &ours_read,
+                    },
+                    dir,
+                    &s.path,
+                );
+                r.base = Some(base.clone());
+                match r.outcome.as_str() {
+                    "compatible" => {}
+                    "breaking" => {
+                        semantic_risks.push(format!(
+                            "schema {}: breaking change ({} direction) after a referenced file changed",
+                            s.path, r.direction
+                        ));
+                        if policy.schema_compat == "block" {
+                            schema_block = true;
+                        }
+                    }
+                    other => {
+                        semantic_risks.push(format!(
+                            "schema {}: {other} after a referenced file changed (not verified compatible)",
+                            s.path
+                        ));
+                        if policy.schema_compat == "block"
+                            && policy.schema_strict
+                            && other != "potentially_breaking"
+                        {
+                            schema_block = true;
+                        }
+                    }
+                }
+                if !r.changes.is_empty() {
+                    schema_reports.push(r);
+                }
+            }
+        }
+
         // Path intersection with target branch changes
         if let Ok(their_paths) = git.diff_paths_between(&base, &target) {
             for p in &paths {
@@ -250,7 +409,8 @@ impl MergeCheckService {
         let ok = textual_clean
             && overlapping_entities.is_empty()
             && overlapping_paths.is_empty()
-            && !hard_break;
+            && !hard_break
+            && !schema_block;
 
         Ok(MergeCheckResult {
             textual_clean,
@@ -260,6 +420,9 @@ impl MergeCheckService {
             contract_hits,
             breaking_symbols,
             ok,
+            api_changes,
+            analysis_notes,
+            schema_reports,
         })
     }
 }
@@ -300,9 +463,14 @@ impl LandService {
         }
 
         let leases = store.active_leases()?;
+        let wt = store.worktree_id();
         let mine: Vec<_> = leases
             .iter()
-            .filter(|l| l.agent_id == intent.agent_id && l.intent_id == intent_id)
+            .filter(|l| {
+                l.agent_id == intent.agent_id
+                    && l.intent_id == intent_id
+                    && (l.worktree_id.is_empty() || l.worktree_id == wt)
+            })
             .collect();
 
         if policy.require_agensrc_land {
@@ -337,6 +505,27 @@ impl LandService {
             );
         }
 
+        // Opt-in policy layer: impact rules (evidence requirements) and the parity gate.
+        let mut policy_warnings: Vec<String> = Vec::new();
+        {
+            let eval = policy_eval::evaluate(store, Some(intent_id), &paths)?;
+            let relevant: Vec<&PolicyFinding> = eval
+                .findings
+                .iter()
+                // --skip-evidence (only when policy allows it) waives evidence requirements, not parity
+                .filter(|f| !(skip_evidence && f.source == "impact_rule"))
+                .collect();
+            let blocking: Vec<String> = relevant.iter().filter(|f| f.severity == "block").map(|f| f.message.clone()).collect();
+            if !blocking.is_empty() && !force {
+                bail!(
+                    "policy{} blocked land: {}",
+                    eval.profile.as_ref().map(|p| format!(" (profile {p})")).unwrap_or_default(),
+                    blocking.join(" | ")
+                );
+            }
+            policy_warnings.extend(relevant.iter().filter(|f| f.severity == "warn").map(|f| f.message.clone()));
+        }
+
         if !skip_evidence {
             if !policy.evidence_commands.is_empty() {
                 let evs = EvidenceService::run_policy_gates(store, intent_id)?;
@@ -355,13 +544,16 @@ impl LandService {
         } else {
             evidence
                 .iter()
-                .map(|e| {
-                    format!(
+                .map(|e| match (&e.provider, &e.kind, &e.status) {
+                    (Some(p), Some(k), Some(st)) => {
+                        format!("{p}:{k}={st}:{}", &e.id[..8.min(e.id.len())])
+                    }
+                    _ => format!(
                         "{}:{}:{}",
                         e.command,
                         e.exit_code,
                         &e.id[..8.min(e.id.len())]
-                    )
+                    ),
                 })
                 .collect::<Vec<_>>()
                 .join("; ")
@@ -407,6 +599,7 @@ impl LandService {
         SessionService::end(store, session_id)?;
 
         Ok(LandResult {
+            policy_warnings,
             commit,
             intent_id: intent_id.to_string(),
             session_id: session_id.to_string(),
@@ -523,5 +716,80 @@ mod tests {
         let err = LandService::land(&store, &git, &b.intent.id, &b.session.id, None, true, true);
         assert!(err.is_err());
         assert!(format!("{:#}", err.unwrap_err()).contains("force"));
+    }
+
+    fn commit_all(path: &std::path::Path, msg: &str) {
+        Command::new("git").args(["add", "-A"]).current_dir(path).status().unwrap();
+        Command::new("git").args(["commit", "-qm", msg]).current_dir(path).status().unwrap();
+    }
+
+    fn mobile_break_case(
+        base_path: &str,
+        base: &str,
+        caller_path: &str,
+        caller: &str,
+        ours: &str,
+        expect_kind: &str,
+    ) {
+        let (_dir, store, git) = init_repo();
+        let root = store.repo.clone();
+        fs::create_dir_all(root.join(base_path).parent().unwrap()).unwrap();
+        fs::create_dir_all(root.join(caller_path).parent().unwrap()).unwrap();
+        fs::write(root.join(base_path), base).unwrap();
+        fs::write(root.join(caller_path), caller).unwrap();
+        commit_all(&root, "base");
+        agensrc_graph::GraphIndexer::map_repo(&store).unwrap();
+        fs::write(root.join(base_path), ours).unwrap();
+        let r = MergeCheckService::check(&store, &git, None, None, None).unwrap();
+        assert!(r.textual_clean);
+        assert!(!r.ok, "external callers + signature break must fail: {:?}", r.semantic_risks);
+        assert!(
+            r.api_changes.iter().any(|c| c.kind == expect_kind),
+            "missing {expect_kind}: {:?}",
+            r.api_changes
+        );
+        assert!(
+            r.analysis_notes.iter().any(|n| n.contains("syntax-level")),
+            "analysis limits must be reported: {:?}",
+            r.analysis_notes
+        );
+    }
+
+    #[test]
+    fn swift_label_change_with_external_caller_fails_merge_check() {
+        mobile_break_case(
+            "Sources/Core/Pay.swift",
+            "public func charge(amount: Int) -> Int { amount }\n",
+            "Sources/App/Checkout.swift",
+            "func checkout() -> Int { charge(amount: 10) }\n",
+            "public func charge(value: Int) -> Int { value }\n",
+            "label_changed",
+        );
+    }
+
+    #[test]
+    fn kotlin_nullability_change_with_external_caller_fails_merge_check() {
+        mobile_break_case(
+            "core/src/Pay.kt",
+            "package pay\n\nfun chargeKt(amount: Int): Int = amount\n",
+            "app/src/Checkout.kt",
+            "package app\n\nfun checkoutKt(): Int {\n    return chargeKt(10)\n}\n",
+            "package pay\n\nfun chargeKt(amount: Int): Int? = amount\n",
+            "nullability_changed",
+        );
+    }
+
+    #[test]
+    fn rust_merge_check_json_keys_unchanged() {
+        let (_dir, store, git) = init_repo();
+        let r = MergeCheckService::check(&store, &git, None, None, None).unwrap();
+        let v = serde_json::to_value(&r).unwrap();
+        let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["breaking_symbols", "contract_hits", "ok", "overlapping_entities", "overlapping_paths", "semantic_risks", "textual_clean"],
+            "additive fields must be omitted when empty"
+        );
     }
 }

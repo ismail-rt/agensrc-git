@@ -6,6 +6,18 @@ use agensrc_core::{
 use anyhow::{bail, Result};
 use chrono::Utc;
 
+pub mod recover;
+
+#[derive(Debug, Clone, Default)]
+pub struct BeginOptions {
+    pub acceptance: Vec<String>,
+    pub constraints: Vec<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    /// `codex`, `cursor`, ... Falls back to `$AGENSRC_HARNESS`.
+    pub harness: Option<String>,
+}
+
 pub struct BeginResult {
     pub intent: Intent,
     pub session: Session,
@@ -23,6 +35,38 @@ impl IntentService {
         model: Option<String>,
         provider: Option<String>,
     ) -> Result<BeginResult> {
+        Self::begin_with(
+            store,
+            goal,
+            agent_id,
+            BeginOptions {
+                acceptance,
+                constraints,
+                model,
+                provider,
+                harness: None,
+            },
+        )
+    }
+
+    pub fn begin_with(
+        store: &Store,
+        goal: &str,
+        agent_id: &str,
+        opts: BeginOptions,
+    ) -> Result<BeginResult> {
+        let BeginOptions {
+            acceptance,
+            constraints,
+            model,
+            provider,
+            harness,
+        } = opts;
+        let harness = harness.or_else(|| {
+            std::env::var("AGENSRC_HARNESS")
+                .ok()
+                .filter(|s| !s.is_empty())
+        });
         let now = Utc::now();
         let mut intent = Intent {
             id: String::new(),
@@ -56,6 +100,11 @@ impl IntentService {
             cost_usd: None,
             started_at: now,
             ended_at: None,
+            harness,
+            worktree_id: Some(store.worktree_id()),
+            branch: store.git_context().and_then(|g| g.branch()),
+            base_head: store.git_context().and_then(|g| g.head()),
+            resumes: None,
         };
         session.id = content_id_json(&session)?;
         intent.session_ids.push(session.id.clone());

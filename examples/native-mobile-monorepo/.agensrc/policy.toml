@@ -1,0 +1,17 @@
+# Advisory: nothing here blocks a commit. Demos that need blocking behaviour say so and
+# switch to profile = "pull_request" in a throwaway copy.
+require_agensrc_land = false
+block_bare_git_commit = false
+profile = "advisory"
+
+[[impact]]
+name = "ios-sources-need-xcode-tests"
+paths = ["ios/Sources/**"]
+require_evidence = ["xcode:test"]
+message = "run: agensrc evidence xcode test"
+
+[[impact]]
+name = "android-sources-need-gradle-tests"
+paths = ["android/**/src/main/**"]
+require_evidence = ["gradle:test"]
+message = "run: agensrc evidence gradle test"
