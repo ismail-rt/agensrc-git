@@ -46,22 +46,13 @@ fn ag_gradle(dir: &Path, args: &[&str]) -> Output {
     c.output().unwrap()
 }
 
-/// Prefer a JDK Kotlin 2.0 can target. Homebrew Gradle otherwise picks JDK 27 on this machine.
+/// Prefer a JDK AGP 8.7 lint and Kotlin 2.0 can use (17–22).
+/// Homebrew Gradle on this Mac otherwise launches JDK 27; GitHub `ubuntu-latest`
+/// defaults to JDK 25. Both fail Android `lintDebug` with `IllegalArgumentException`
+/// whose message is only the JDK version string.
 fn apply_gradle_env(c: &mut Command) {
-    let java_home = std::env::var("JAVA_HOME").ok().filter(|s| !s.is_empty());
-    if let Some(home) = java_home {
+    if let Some(home) = preferred_gradle_java_home() {
         c.env("JAVA_HOME", home);
-    } else {
-        for candidate in [
-            "/Library/Java/JavaVirtualMachines/temurin-22.jdk/Contents/Home",
-            "/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home",
-            "/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home",
-        ] {
-            if Path::new(candidate).join("bin/java").exists() {
-                c.env("JAVA_HOME", candidate);
-                break;
-            }
-        }
     }
     if let Ok(sdk) = std::env::var("ANDROID_HOME").or_else(|_| std::env::var("ANDROID_SDK_ROOT")) {
         if !sdk.is_empty() {
@@ -78,6 +69,72 @@ fn apply_gradle_env(c: &mut Command) {
             "/opt/homebrew/share/android-commandlinetools",
         );
     }
+}
+
+fn java_major(java: &Path) -> Option<u32> {
+    let out = Command::new(java).arg("-version").output().ok()?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let start = text.find("version \"")? + "version \"".len();
+    let ver = text[start..].split('"').next()?;
+    let mut parts = ver.split('.');
+    let first: u32 = parts.next()?.parse().ok()?;
+    if first == 1 {
+        parts.next()?.parse().ok()
+    } else {
+        Some(first)
+    }
+}
+
+fn java_home_if_compatible(home: &str) -> Option<String> {
+    if home.is_empty() {
+        return None;
+    }
+    let java = Path::new(home).join("bin/java");
+    if !java.exists() {
+        return None;
+    }
+    match java_major(&java) {
+        Some(m) if (17..=22).contains(&m) => Some(home.to_string()),
+        _ => None,
+    }
+}
+
+fn preferred_gradle_java_home() -> Option<String> {
+    if let Ok(home) = std::env::var("JAVA_HOME") {
+        if let Some(ok) = java_home_if_compatible(&home) {
+            return Some(ok);
+        }
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    for key in ["JAVA_HOME_21_X64", "JAVA_HOME_17_X64", "JAVA_HOME_22_X64"] {
+        if let Ok(v) = std::env::var(key) {
+            candidates.push(v);
+        }
+    }
+    candidates.extend(
+        [
+            "/Library/Java/JavaVirtualMachines/temurin-22.jdk/Contents/Home",
+            "/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home",
+            "/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home",
+            "/usr/lib/jvm/temurin-21-jdk-amd64",
+            "/usr/lib/jvm/temurin-17-jdk-amd64",
+            "/usr/lib/jvm/java-21-openjdk-amd64",
+            "/usr/lib/jvm/java-17-openjdk-amd64",
+        ]
+        .into_iter()
+        .map(str::to_string),
+    );
+    for home in candidates {
+        if let Some(ok) = java_home_if_compatible(&home) {
+            return Some(ok);
+        }
+    }
+    // Keep the caller's JAVA_HOME when no 17–22 JDK is installed.
+    std::env::var("JAVA_HOME").ok().filter(|s| !s.is_empty())
 }
 
 fn gradle_present() -> bool {
