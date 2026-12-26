@@ -36,7 +36,7 @@ jobs:
         run: |
           # On a runner with an emulator: agensrc evidence gradle connected-test --no-record --project-dir android
           # Without one the command exits 3 ("unavailable"), which is the honest answer.
-          agensrc evidence gradle status --project-dir android || true
+          agensrc evidence gradle status || true
 
       - name: Feature parity gate
         run: agensrc parity check

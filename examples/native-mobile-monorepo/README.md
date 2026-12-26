@@ -41,7 +41,7 @@ Every demo copies this directory into a temporary git repository, so your checko
 ## What these demos do **not** prove
 
 * Swift and Kotlin analysis is **syntax-level** (tree-sitter). Demos 1 and 2 show agensrc flags the signature change; neither Swift nor Kotlin was compiled.
-* Demo 5 runs a real Xcode on a macOS destination. Nothing here runs Gradle, a Kotlin compiler, an Android SDK, an emulator, or an iOS simulator. The Gradle provider is covered only by mocked tests (`docs/build-evidence.md`).
+* Demo 5 runs a real Xcode on a macOS destination. These demos do not run Gradle, a Kotlin compiler, an Android SDK, an emulator, or an iOS simulator. Real Gradle and iOS-simulator evidence is covered by `crates/agensrc/tests/evidence_cli.rs` (`docs/build-evidence.md`).
 * Parity `full` means the manifest's claims match files and indexed symbols. It is not a test result.
 * Demo 8 checks Codex project files and session recovery. It does not start a logged-in Codex model turn.
 * Coordination (demo 3) is single machine.

@@ -1,12 +1,12 @@
 # Implementation report: native mobile development and Codex integration
 
-Date: 2026-12-22. Platform: macOS, Xcode 27.3, OpenJDK 22, Node 24, Codex CLI 0.174.0, Gradle 9.9.4, Android SDK 35 (command-line tools). No Kotlin compiler (`kotlinc`) and no Android emulator/device.
+Date: 2026-12-25. Platform: macOS, Xcode 27.3, OpenJDK 22, Node 24, Codex CLI 0.174.0, Gradle 9.9.4, Android SDK 35 (command-line tools), API 35 ARM emulator. No Kotlin compiler (`kotlinc`).
 
-**State of the work tree: nothing is committed.** All changes (23 modified, many new files) are in the working tree for review. Nothing was pushed, no release was published, no global configuration (`~/.codex`, git config, hooks) was changed, and enforcement was not enabled anywhere.
+**State of the work tree:** the native-mobile / Codex work is on `master` (merge of PR #3). v0.1.0 is still the latest published release and does not include these commands.
 
 ## Summary
 
-Twelve phases were implemented. P3, P5 and P6 were verified against real Codex, Xcode, Gradle and the Android SDK on this machine. P10 remains syntax-checked examples only (not run on hosted runners).
+Twelve phases were implemented. P3, P5 and P6 were verified against real Codex, Xcode, Gradle, the Android SDK, an iOS simulator and an Android emulator on this machine. P10 remains syntax-checked examples only (not run on hosted runners).
 
 | Phase | Result | How it was exercised |
 |-------|--------|----------------------|
@@ -14,8 +14,8 @@ Twelve phases were implemented. P3, P5 and P6 were verified against real Codex, 
 | P2 Kotlin | Tested | same suite (real tree-sitter-kotlin-ng 1.1); demo 2 |
 | P3 Codex | **Verified** | unit and CLI tests; isolated `CODEX_HOME`; logged-in Codex 0.174.0 called MCP `agensrc_ask` and received Greeter entities. `~/.codex` unchanged |
 | P4 Worktrees | Tested | three real `git worktree`s via the CLI; thread and 9-process concurrent claim tests; schema 2 to 3 migration test; demo 3 |
-| P5 Xcode | **Verified on real Xcode 27.3** | real `xcodebuild` on a SwiftPM package (macOS destination): pass, failing test named, compile error, stale after edit; manual run on an iOS simulator; demo 5; real Xcode satisfying an impact rule in a land flow |
-| P6 Gradle | **Verified on real Gradle 9.9 + Android SDK 35** | JVM test/build pass, named failure, compile error, stale-after-edit; Android `testDebugUnitTest` and `lintDebug`; connected-test `unavailable` with no device |
+| P5 Xcode | **Verified on real Xcode 27.3** | real `xcodebuild` on a SwiftPM package (macOS destination and iOS simulator): pass, failing test named, compile error, stale after edit; demo 5; real Xcode satisfying an impact rule in a land flow |
+| P6 Gradle | **Verified on real Gradle 9.9 + Android SDK 35** | JVM test/build pass, named failure, compile error, stale-after-edit; Android `testDebugUnitTest` and `lintDebug`; connected-test passed on an API 35 emulator and `unavailable` with no device |
 | P7 Schema | Tested | 28 unit + 9 CLI tests; demo 4 |
 | P8 Parity | Tested | 13 unit + 7 CLI tests; demos 6 and 7 |
 | P9 Policy profiles | Tested | 3 core + 11 CLI tests (one uses real Xcode) |
@@ -26,8 +26,8 @@ Twelve phases were implemented. P3, P5 and P6 were verified against real Codex, 
 ## Verified, tested with mocks, and not executed
 
 **Verified against the real tool on this machine**
-* `xcodebuild` build/test, `xcresulttool` parsing, simulator destination resolution, stale detection after edits, unavailable-toolchain behaviour (PATH with only git).
-* Gradle 9.9 JVM `test`/`build` and Android `testDebugUnitTest` / `lintDebug` against SDK 35; connected-test reported `unavailable` with no device.
+* `xcodebuild` build/test, `xcresulttool` parsing, simulator destination resolution, iOS simulator test, stale detection after edits, unavailable-toolchain behaviour (PATH with only git).
+* Gradle 9.9 JVM `test`/`build` and Android `testDebugUnitTest` / `lintDebug` against SDK 35; `connectedDebugAndroidTest` on a booted API 35 emulator; connected-test reported `unavailable` with no device.
 * Logged-in Codex CLI 0.174.0 called MCP `agensrc_ask` after project trust in an isolated `CODEX_HOME`.
 * Real git worktrees and real concurrent processes for the coordination store.
 * All CLI behaviour exercised through `cargo test` runs the real binary against real git repositories.
@@ -38,9 +38,8 @@ Twelve phases were implemented. P3, P5 and P6 were verified against real Codex, 
 * Policy-profile impact rules: most tests insert a constructed evidence record bound to the real snapshot; one test uses real Xcode.
 
 **Not executed**
-* Android connected/instrumentation tests and an emulator/device.
 * CI example workflows on GitHub Actions and GitLab runners.
-* Xcode UI tests, physical devices, coverage, iOS simulator in automation (one manual run only).
+* Xcode UI tests, physical iOS/Android devices, and coverage.
 
 ## Quality commands (final run)
 
@@ -48,7 +47,7 @@ Twelve phases were implemented. P3, P5 and P6 were verified against real Codex, 
 |---------|--------|
 | `cargo fmt --all --check` | All files created or modified-from-clean by this work are formatted. **Pre-existing diffs remain** in 9 files that were already unformatted before this work (core `lib.rs`/`store.rs`, git, graph `contracts.rs`/`extract.rs`/`lib.rs`, land `lib.rs`, lease `lib.rs`, `main.rs`); I left them to keep the diff reviewable |
 | `cargo check --workspace` | pass |
-| `cargo test --workspace` | **206 passed, 0 failed, 0 ignored** (includes real Gradle/Android evidence tests on this machine) |
+| `cargo test --workspace` | **208 passed, 0 failed, 0 ignored** (includes real Gradle/Android evidence tests, iOS simulator, and emulator connected-test on this machine) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | pass |
 | `./benches/dogfood_two_agents.sh` | pass |
 | `./examples/run-semantic-break.sh` | pass (`textual_clean: true`, `ok: false`) |
@@ -83,7 +82,7 @@ No meaningful regression for existing languages (differences on the tiny tree ar
 ## Known limitations
 
 * Swift/Kotlin analysis is syntax-level. Call edges are name-based; overloads, trailing closures, Kotlin infix calls, macros and `#if` branches are not resolved. Defaulted-parameter binary compatibility (JVM) is not analysed.
-* Gradle connected tests were not run (no device). Homebrew Gradle 9 on this Mac needs `JAVA_HOME` set to JDK 17–22 for Kotlin 2.0.
+* Gradle connected tests were run on an emulator, not a physical device. Homebrew Gradle 9 on this Mac needs `JAVA_HOME` set to JDK 17–22 for Kotlin 2.0. Public CA bundle environment variables are kept so Maven TLS works on runners that set `SSL_CERT_FILE`.
 * Codex loads the project MCP block only for trusted projects. Codex has no pre-tool hook equivalent, so bare-commit blocking relies on git hooks.
 * Coordination: one machine, one filesystem; stale detection is heartbeat-based, not process liveness; SQLite WAL on network filesystems is unsupported.
 * Schema analysis: local `$ref`s only; `not`, `if/then/else`, `patternProperties`, `unevaluated*` and similar keywords are `unsupported` when changed; regex/format are not compared; `impact` is textual. When `schema_compat` is on, `verify` runs merge-check.
@@ -95,7 +94,6 @@ No meaningful regression for existing languages (differences on the tiny tree ar
 
 ## Recommended next steps
 
-1. Review and commit (use `agensrc land` or plain git as your policy dictates; nothing here is committed).
-2. Run Android connected tests on an emulator or device.
-3. Run the CI examples on real runners after a release that includes these commands.
-4. Decide whether to format the nine pre-existing unformatted files in a separate commit.
+1. Publish a release that includes the native-mobile / Codex commands so CI examples can install a binary instead of `cargo install --git`.
+2. Run the example workflows themselves on a consuming monorepo runner.
+3. Decide whether to format the nine pre-existing unformatted files in a separate commit.

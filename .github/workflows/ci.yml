@@ -12,6 +12,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
       - name: Build
         run: cargo build --workspace
       - name: Test
@@ -24,3 +28,14 @@ jobs:
       - name: MCP tests
         working-directory: mcp
         run: npm ci && npm test
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Xcode evidence tests
+        run: cargo test -p agensrc --test evidence_cli xcode_ -- --nocapture
+      - name: Native mobile demo 5
+        run: cargo test -p agensrc --test native_mobile_example demo_05 -- --nocapture

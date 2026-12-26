@@ -68,8 +68,8 @@ Key decisions:
 
 ## Deferred / not done
 
-* Connected Android tests (need a device or emulator) and the CI examples (need hosted runners). Gradle unit test and lint were run against a real SDK; see the report.
+* The CI examples still need a run on hosted GitHub/GitLab runners. Gradle unit test, lint, and emulator connected tests were run against a real SDK; see the report.
 * Compiler-backed analysis (SourceKit, kotlinc). Both languages stay syntax-level.
 * Networked coordination across machines. Coordination is single machine.
-* Xcode UI tests, physical devices, code coverage, Gradle connected tests on a device.
+* Xcode UI tests, physical devices, and code coverage.
 * Remote `$ref` resolution and the less common JSON Schema keywords.

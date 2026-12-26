@@ -46,6 +46,24 @@ fn ag_gradle(dir: &Path, args: &[&str]) -> Output {
     c.output().unwrap()
 }
 
+/// Maven Central resolution can fail once on a fresh CI runner. Retry that class of miss.
+fn ag_gradle_retry(dir: &Path, args: &[&str]) -> Output {
+    let first = ag_gradle(dir, args);
+    if first.status.code() == Some(0) {
+        return first;
+    }
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&first.stdout),
+        String::from_utf8_lossy(&first.stderr)
+    );
+    if text.contains("Could not resolve") {
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        return ag_gradle(dir, args);
+    }
+    first
+}
+
 /// Prefer a JDK AGP 8.7 lint and Kotlin 2.0 can use (17–22).
 /// Homebrew Gradle on this Mac otherwise launches JDK 27; GitHub `ubuntu-latest`
 /// defaults to JDK 25. Both fail Android `lintDebug` with `IllegalArgumentException`
@@ -336,6 +354,53 @@ fn xcode_status_real() {
 }
 
 #[test]
+fn xcode_ios_simulator_test_real() {
+    need_xcode!();
+    let Some(dest) = first_iphone_simulator() else {
+        eprintln!("NOT VERIFIED: no available iPhone simulator; iOS destination test skipped");
+        return;
+    };
+    let d = swift_pkg(TEST_OK);
+    let o = ag(
+        d.path(),
+        &[
+            "evidence",
+            "xcode",
+            "test",
+            "--no-record",
+            "--destination",
+            &dest,
+        ],
+    );
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(json(&o)["status"], "tests_passed");
+}
+
+fn first_iphone_simulator() -> Option<String> {
+    let out = Command::new("xcrun")
+        .args(["simctl", "list", "devices", "available"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("iPhone") && line.contains('(') {
+            let name = line.split('(').next()?.trim();
+            if !name.is_empty() {
+                return Some(format!("platform=iOS Simulator,name={name}"));
+            }
+        }
+    }
+    None
+}
+
+#[test]
 fn xcode_unavailable_exits_3_real() {
     // PATH without xcodebuild: none can be found. Genuinely "not verified", never a pass.
     let d = swift_pkg(TEST_OK);
@@ -395,7 +460,7 @@ fn gradle_jvm_pass_stale_and_fail_real() {
     assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
     let intent = json(&b)["intent_id"].as_str().unwrap().to_string();
 
-    let o = ag_gradle(
+    let o = ag_gradle_retry(
         p,
         &[
             "evidence",
@@ -548,7 +613,7 @@ fn gradle_android_unit_test_and_lint_real() {
     assert_eq!(st["available"], true);
     assert_eq!(st["android"], true);
 
-    let o = ag_gradle(
+    let o = ag_gradle_retry(
         p,
         &[
             "evidence",
@@ -595,13 +660,143 @@ fn gradle_android_unit_test_and_lint_real() {
     assert!(ev["details"]["lint"]["files"].as_u64().unwrap() >= 1);
 
     let o = ag_gradle(p, &["evidence", "gradle", "connected-test", "--no-record"]);
-    assert_eq!(
-        o.status.code(),
-        Some(3),
-        "{}",
-        String::from_utf8_lossy(&o.stdout)
+    if android_device_attached() {
+        assert_ne!(
+            json(&o)["status"],
+            "unavailable",
+            "a device is attached, so connected-test must run: {}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+    } else {
+        assert_eq!(
+            o.status.code(),
+            Some(3),
+            "{}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+        assert_eq!(json(&o)["status"], "unavailable");
+    }
+}
+
+fn android_connected_lib() -> tempfile::TempDir {
+    let d = fixture(&[
+        (
+            "settings.gradle.kts",
+            r#"
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "demo"
+include(":app")
+"#,
+        ),
+        (
+            "build.gradle.kts",
+            "plugins { id(\"com.android.library\") version \"8.7.3\" apply false }\n",
+        ),
+        ("gradle.properties", "android.useAndroidX=true\n"),
+        (
+            "app/build.gradle.kts",
+            r#"
+plugins { id("com.android.library") }
+android {
+    namespace = "com.example.demo"
+    compileSdk = 35
+    defaultConfig {
+        minSdk = 24
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+}
+dependencies {
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+}
+"#,
+        ),
+        ("app/src/main/AndroidManifest.xml", "<manifest />\n"),
+        (
+            "app/src/main/java/com/example/demo/Greeter.java",
+            "package com.example.demo;\npublic class Greeter {\n    public static String greet(String n) { return \"Hello, \" + n; }\n}\n",
+        ),
+        (
+            "app/src/androidTest/java/com/example/demo/GreeterInstrumentedTest.java",
+            "package com.example.demo;\nimport androidx.test.ext.junit.runners.AndroidJUnit4;\nimport org.junit.Test;\nimport org.junit.runner.RunWith;\nimport static org.junit.Assert.*;\n@RunWith(AndroidJUnit4.class)\npublic class GreeterInstrumentedTest {\n    @Test public void greets() { assertEquals(\"Hello, a\", Greeter.greet(\"a\")); }\n}\n",
+        ),
+    ]);
+    let sdk = std::env::var("ANDROID_HOME")
+        .or_else(|_| std::env::var("ANDROID_SDK_ROOT"))
+        .unwrap_or_else(|_| "/opt/homebrew/share/android-commandlinetools".into());
+    std::fs::write(
+        d.path().join("local.properties"),
+        format!("sdk.dir={sdk}\n"),
+    )
+    .unwrap();
+    d
+}
+
+#[test]
+fn gradle_android_connected_test_real() {
+    need_gradle!();
+    if !android_sdk_present() {
+        eprintln!("NOT VERIFIED: Android SDK is not available; real connected-test skipped");
+        return;
+    }
+    let d = android_connected_lib();
+    let p = d.path();
+    let o = ag_gradle_retry(
+        p,
+        &[
+            "evidence",
+            "gradle",
+            "connected-test",
+            "--no-record",
+            "--timeout-secs",
+            "900",
+            "--",
+            "--rerun-tasks",
+        ],
     );
-    assert_eq!(json(&o)["status"], "unavailable");
+    if android_device_attached() {
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let ev = json(&o);
+        assert_eq!(ev["status"], "tests_passed");
+        assert!(ev["details"]["tests"]["files"].as_u64().unwrap() >= 1);
+    } else {
+        assert_eq!(
+            o.status.code(),
+            Some(3),
+            "{}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+        assert_eq!(json(&o)["status"], "unavailable");
+    }
+}
+
+fn android_device_attached() -> bool {
+    let adb = std::env::var("ANDROID_HOME")
+        .or_else(|_| std::env::var("ANDROID_SDK_ROOT"))
+        .ok()
+        .map(|sdk| Path::new(&sdk).join("platform-tools/adb"))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| {
+            Path::new("/opt/homebrew/share/android-commandlinetools/platform-tools/adb")
+                .to_path_buf()
+        });
+    let Ok(out) = Command::new(adb).arg("devices").output() else {
+        return false;
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .skip(1)
+        .any(|l| l.split_whitespace().nth(1) == Some("device"))
 }
 
 #[test]

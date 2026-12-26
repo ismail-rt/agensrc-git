@@ -1,6 +1,6 @@
 # CI examples
 
-These workflows are **examples**. They have been checked for valid YAML only; the agensrc project has not run them on hosted GitHub or GitLab runners. Adjust scheme names, simulator names, runner images and paths before use.
+These workflows are **examples**. They have been checked for valid YAML, and the `agensrc` commands they call have been exercised locally against `examples/native-mobile-monorepo`. The agensrc project has not run these YAML files on hosted GitHub or GitLab runners. Adjust scheme names, simulator names, runner images and paths before use.
 
 | File | What it shows |
 |------|---------------|
@@ -26,5 +26,5 @@ Do not map exit code 3 to success. A job that "passed" because Xcode or Gradle w
 * `--no-record` is used because CI has no open intent. Record evidence (and let `policy`'s `[[impact]]` rules see it) only in the agent workflow where `begin`/`land` run: `land` evaluates those rules, CI cannot.
 * Checkouts need history (`fetch-depth: 0`) for `--base` comparisons.
 * Fork pull requests get a read-only token and cannot receive the parity comment.
-* The Android example does not run connected tests; they need an emulator or device, and without one `agensrc` exits 3.
-* Install agensrc from a release binary when the commands you need are in that release, or `cargo install --git https://github.com/ismail-rt/agensrc-git --locked agensrc` for unreleased work.
+* The Android example does not run connected tests; they need an emulator or device, and without one `agensrc` exits 3. Locally, `connected-test` has been run against a booted API 35 emulator.
+* Install agensrc from a release binary when the commands you need are in that release, or `cargo install --git https://github.com/ismail-rt/agensrc-git --locked agensrc` for unreleased work. v0.1.0 does not include the native-mobile commands.

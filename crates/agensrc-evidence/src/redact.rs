@@ -8,6 +8,20 @@ use std::sync::OnceLock;
 
 pub fn is_secret_name(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
+    // Public CA bundle paths are not secrets. Withholding them breaks TLS for
+    // Gradle/Maven (and other HTTPS tools) on runners that set SSL_CERT_FILE.
+    if matches!(
+        n.as_str(),
+        "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "CURL_CA_BUNDLE"
+            | "REQUESTS_CA_BUNDLE"
+            | "NODE_EXTRA_CA_CERTS"
+            | "CARGO_HTTP_CAINFO"
+            | "GIT_SSL_CAINFO"
+    ) {
+        return false;
+    }
     [
         "TOKEN",
         "SECRET",
@@ -138,5 +152,13 @@ mod tests {
         assert!(!is_secret_name("PATH"));
         assert!(!is_secret_name("JAVA_HOME"));
         assert!(!is_secret_name("DEVELOPER_DIR"));
+        assert!(!is_secret_name("SSL_CERT_FILE"));
+        assert!(!is_secret_name("SSL_CERT_DIR"));
+        assert!(!is_secret_name("CURL_CA_BUNDLE"));
+        assert!(!is_secret_name("REQUESTS_CA_BUNDLE"));
+        assert!(!is_secret_name("NODE_EXTRA_CA_CERTS"));
+        assert!(!is_secret_name("CARGO_HTTP_CAINFO"));
+        assert!(!is_secret_name("GIT_SSL_CAINFO"));
+        assert!(is_secret_name("ANDROID_KEYSTORE_CERT"));
     }
 }

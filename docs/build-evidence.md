@@ -73,7 +73,7 @@ Every key is optional; flags override the file.
 
 ## Safety
 
-* The child process environment drops secret-looking variables (names containing `TOKEN`, `SECRET`, `PASSW`, `CREDENTIAL`, `API_KEY`, `SIGNING`, `KEYSTORE`, `CERT`, ...). The names withheld are recorded under `details.env_withheld`; values never are.
+* The child process environment drops secret-looking variables (names containing `TOKEN`, `SECRET`, `PASSW`, `CREDENTIAL`, `API_KEY`, `SIGNING`, `KEYSTORE`, `CERT`, ...). Public CA bundle paths (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `CARGO_HTTP_CAINFO`, `GIT_SSL_CAINFO`) are kept so Gradle/Maven TLS still works. The names withheld are recorded under `details.env_withheld`; values never are.
 * Output is redacted before it is stored: private key blocks, `key=value` secrets (`storePassword=...`), AWS/GitHub/OpenAI/Slack tokens, bearer tokens, Apple signing identities, and `/Users/<name>` paths.
 * Output is capped (tail kept) and every run has a timeout (default 1800 s) after which the process is killed (`timed_out`).
 
@@ -83,6 +83,6 @@ Every key is optional; flags override the file.
 
 ## What is verified, and what is not
 
-* Xcode: exercised for real on this machine (Xcode 27.3) against a Swift package on a macOS destination and on an iOS simulator: passing build, passing test, failing test (named), compile error, stale-after-edit, status. See `crates/agensrc/tests/evidence_cli.rs`; those tests skip (and print `NOT VERIFIED`) on machines without Xcode.
-* Gradle: exercised for real on this machine (Gradle 9.9.4, JDK 22, Android SDK 35): JVM unit tests (pass, named failure, compile error, stale-after-edit), Android `testDebugUnitTest` and `lintDebug` with real XML reports, and connected-test `unavailable` with no device. See `crates/agensrc/tests/evidence_cli.rs`; those tests skip (and print `NOT VERIFIED`) without Gradle or the SDK. Mocked parser tests remain in `crates/agensrc-evidence/tests/providers_mocked.rs`. Real Gradle tests select JDK 17–22 when one is installed: Homebrew Gradle 9 otherwise launches JDK 27, and GitHub `ubuntu-latest` defaults to JDK 25; Android `lintDebug` with AGP 8.7 rejects both.
-* Not covered: Xcode Cloud/xcodebuild remote destinations, physical devices, UI tests on simulators that need a booted app host (the first-simulator selection is not validated beyond building/running package tests), code coverage and Android connected tests against a real device.
+* Xcode: exercised for real on this machine (Xcode 27.3) against a Swift package on a macOS destination and on an iOS simulator: passing build, passing test, failing test (named), compile error, stale-after-edit, status. See `crates/agensrc/tests/evidence_cli.rs`; those tests skip (and print `NOT VERIFIED`) on machines without Xcode or an available iPhone simulator.
+* Gradle: exercised for real on this machine (Gradle 9.9.4, JDK 22, Android SDK 35): JVM unit tests (pass, named failure, compile error, stale-after-edit), Android `testDebugUnitTest` and `lintDebug` with real XML reports, and `connectedDebugAndroidTest` on a booted API 35 emulator. Without a device, connected-test is `unavailable`. See `crates/agensrc/tests/evidence_cli.rs`; those tests skip (and print `NOT VERIFIED`) without Gradle or the SDK. Mocked parser tests remain in `crates/agensrc-evidence/tests/providers_mocked.rs`. Real Gradle tests select JDK 17–22 when one is installed: Homebrew Gradle 9 otherwise launches JDK 27, and GitHub `ubuntu-latest` defaults to JDK 25; Android `lintDebug` with AGP 8.7 rejects both.
+* Not covered: Xcode Cloud/xcodebuild remote destinations, physical iOS/Android devices, UI tests that need a booted app host, and code coverage.
