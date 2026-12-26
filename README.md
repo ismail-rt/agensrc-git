@@ -56,11 +56,11 @@ Git versions **text**. Agents change **meaning** — APIs, schemas, call graphs 
 
 ### Binary (recommended)
 
-Download a release for your OS/arch from [Releases](https://github.com/ismail-rt/agensrc-git/releases), unpack, put `agensrc` on your `PATH`. v0.1 ships **Linux (x86_64 + arm64)** and **macOS Apple Silicon**; Intel Mac uses the source install below.
+Download a release for your OS/arch from [Releases](https://github.com/ismail-rt/agensrc-git/releases), unpack, put `agensrc` on your `PATH`. v0.2 ships **Linux (x86_64 + arm64)** and **macOS Apple Silicon**; Intel Mac uses the source install below.
 
 ```bash
 # example — pick the asset matching your machine
-tar -xzf agensrc-0.1.0-aarch64-apple-darwin.tar.gz   # or *-unknown-linux-gnu
+tar -xzf agensrc-0.2.0-aarch64-apple-darwin.tar.gz   # or *-unknown-linux-gnu
 chmod +x agensrc-*/agensrc && sudo mv agensrc-*/agensrc /usr/local/bin/
 agensrc --version
 ```
@@ -261,7 +261,7 @@ Try it: [examples/native-mobile-monorepo](examples/native-mobile-monorepo/README
 | `codex doctor` fails on hooks | Only with enforcement on: `agensrc hooks install` in that worktree |
 | Policy warning "unknown profile" | Valid profiles: advisory, development, pull_request, release |
 
-**Limitations (read these).** Swift/Kotlin analysis is syntax-level (no type resolution; call edges are name-based). The Xcode provider has been run on real Xcode (macOS package and iOS simulator). The Gradle provider has been run on real Gradle (JVM tests, Android unit tests and lint, and connected tests on an emulator). Codex CLI 0.174.0 loaded the project MCP server after trust and a logged-in turn called `agensrc_ask`. Worktree coordination is single-machine. Parity is a manifest check, not a test result. Schema analysis covers local `$ref`s only. The CI examples have not been run on hosted runners. v0.1.0 is still the latest published release and does not include the native-mobile commands. Full status: [docs/implementation-progress.md](docs/implementation-progress.md) and [docs/implementation-report.md](docs/implementation-report.md).
+**Limitations (read these).** Swift/Kotlin analysis is syntax-level (no type resolution; call edges are name-based). The Xcode provider has been run on real Xcode (macOS package and iOS simulator). The Gradle provider has been run on real Gradle (JVM tests, Android unit tests and lint, and connected tests on an emulator). Codex CLI 0.174.0 loaded the project MCP server after trust and a logged-in turn called `agensrc_ask`. Worktree coordination is single-machine. Parity is a manifest check, not a test result. Schema analysis covers local `$ref`s only. The CI examples have not been run on hosted runners. Full status: [docs/implementation-progress.md](docs/implementation-progress.md) and [docs/implementation-report.md](docs/implementation-report.md).
 
 ---
 

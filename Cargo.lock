@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agensrc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agensrc-core",
  "agensrc-evidence",
@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "agensrc-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "agensrc-evidence"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agensrc-core",
  "anyhow",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "agensrc-git"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agensrc-core",
  "anyhow",
@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "agensrc-graph"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agensrc-core",
  "anyhow",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "agensrc-land"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agensrc-core",
  "agensrc-evidence",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "agensrc-lease"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agensrc-core",
  "anyhow",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "agensrc-parity"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "globset",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "agensrc-session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agensrc-core",
  "agensrc-lease",

@@ -2,7 +2,7 @@
 
 Date: 2026-12-25. Platform: macOS, Xcode 27.3, OpenJDK 22, Node 24, Codex CLI 0.174.0, Gradle 9.9.4, Android SDK 35 (command-line tools), API 35 ARM emulator. No Kotlin compiler (`kotlinc`).
 
-**State of the work tree:** the native-mobile / Codex work is on `master` (merge of PR #3). v0.1.0 is still the latest published release and does not include these commands.
+**State of the work tree:** the native-mobile / Codex work is on `master`. v0.2.0 is the release that includes these commands.
 
 ## Summary
 
@@ -94,6 +94,5 @@ No meaningful regression for existing languages (differences on the tiny tree ar
 
 ## Recommended next steps
 
-1. Publish a release that includes the native-mobile / Codex commands so CI examples can install a binary instead of `cargo install --git`.
-2. Run the example workflows themselves on a consuming monorepo runner.
-3. Decide whether to format the nine pre-existing unformatted files in a separate commit.
+1. Run the example workflows themselves on a consuming monorepo runner.
+2. Decide whether to format the nine pre-existing unformatted files in a separate commit.
